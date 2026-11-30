@@ -367,11 +367,19 @@ static void updateOutputCadence() {
 }
 static void updateWindowMetrics() {
     updateOutputCadence();
-    RECT bounds; GetClientRect(window, &bounds);
-    float scale = GetDpiForWindow(window) / 96.0f;
+    RECT bounds;
+    if (!GetClientRect(window, &bounds)) return;
+    const float scale = GetDpiForWindow(window) / 96.0f;
     dpiScale = scale > 0.0f ? scale : 1.0f;
-    clientWidth = bounds.right / scale;
-    clientHeight = bounds.bottom / scale;
+    clientWidth = bounds.right / dpiScale;
+    clientHeight = bounds.bottom / dpiScale;
+    struct Metrics { LONG width, height; float scale, cellWidth, cellHeight; };
+    static Metrics previous = {};
+    const Metrics next = { bounds.right, bounds.bottom, scale, cellWidth, cellHeight };
+    // Frame setup, ShowWindow and DPI changes can report the same grid more than once.
+    if (previous.width == next.width && previous.height == next.height && previous.scale == next.scale &&
+        previous.cellWidth == next.cellWidth && previous.cellHeight == next.cellHeight) return;
+    previous = next;
     callbacks.resize(callbacks.context, clientWidth, clientHeight, cellWidth, cellHeight, scale);
 }
 static void cancelScheduledFrame() {
@@ -1611,7 +1619,10 @@ static LRESULT CALLBACK windowProcedure(HWND hwnd, UINT message, WPARAM wparam, 
         else if (refreshWindowsUpdate()) callbacks.action(callbacks.context, 20, 0);
         return 0;
     case rendererReadyMessage:
-        InvalidateRect(hwnd, nullptr, FALSE);
+        if (!firstFrame && frameSchedule != FrameSchedule::synchronized) {
+            // WM_PAINT is lower priority than posted PTY output. Start the first real frame here.
+            renderScheduledFrame();
+        }
         return 0;
     case WM_CLIPBOARDUPDATE:
         clipboardRetries = 0;
