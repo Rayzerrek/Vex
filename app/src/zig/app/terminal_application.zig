@@ -750,16 +750,20 @@ pub const TerminalApplication = struct {
             return false;
         };
         const model = if (self.model) |*model| model else return false;
-        const visible = model.activeTab().tree.containsPane(id);
+        const tab = model.activeTab();
+        const in_active_tab = tab.tree.containsPane(id);
+        const grid_visible = in_active_tab and (!tab.is_focus_mode or tab.active_pane == id);
         session.deferCopyFeedback();
         const attention = session.terminal.program_status.takeAttention();
-        session.needs_attention = !visible and (session.needs_attention or attention);
+        session.needs_attention = !in_active_tab and (session.needs_attention or attention);
         const title_changed = previous_title != session.terminal.title.generation;
         const status_changed = previous != session.terminal.program_status.presentation_key or previous_attention != session.needs_attention;
         const chrome_changed = title_changed or status_changed;
-        if (!visible) {
+        if (!grid_visible) {
             if (chrome_changed) _ = session.refreshAppIcon(false);
             session.sync_defer_since_ms = null;
+            // A zoom-hidden split can still contribute to active-tab chrome or a tab preview.
+            if (in_active_tab) return chrome_changed or overlays.peekContainsPane(self, id);
             // With no row on screen, only changes to the static attention dot are visible.
             if (!self.settings.horizontal_tabs and self.sidebar_collapsed and !overlays.peekContainsPane(self, id)) {
                 const state = session.terminal.program_status.programStatus().state;
@@ -2043,6 +2047,25 @@ test "tab drag merges the entire split group without replacing its terminals" {
     try std.testing.expect(app.findSession(first.id).? == first);
     try std.testing.expect(app.findSession(second.id).? == second);
     try std.testing.expect(app.findSession(third.id).? == third);
+}
+
+test "output in a zoom-hidden split updates its state without polling or painting its grid" {
+    var app = try recoveryTestApplication("unused-recovery-test.lua");
+    defer app.deinit();
+    const hidden = try app.addSession(app.startup_directory);
+    const active = try app.addSession(app.startup_directory);
+    app.model = try workspace.WorkspaceModel.init(app.allocator, hidden.id);
+    try app.model.?.splitActivePane(active.id, .right);
+    app.model.?.activeTab().is_focus_mode = true;
+    app.metrics = .{ .width = 1120, .height = 700, .cell_width = 8, .cell_height = 16, .scale = 1 };
+    try app.updateLayout();
+
+    hidden.process_probe.last_probe_ms = 0;
+    try std.testing.expect(!app.onOutput(hidden.id, "hidden log"));
+    try std.testing.expectEqual(@as(i64, 0), hidden.process_probe.last_probe_ms);
+    try std.testing.expect(try hidden.terminal.containsViewportText("hidden log"));
+    try std.testing.expect(app.onOutput(hidden.id, "\x1b]7501;state=blocked:app=node\x07"));
+    try std.testing.expectEqual(app_icon.GlyphId.nodedotjs, hidden.icon.glyph);
 }
 
 test "Ctrl Shift E toggles active pane zoom and restores the split layout" {
