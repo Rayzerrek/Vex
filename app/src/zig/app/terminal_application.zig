@@ -2184,6 +2184,53 @@ test "maximum clipboard paste fits with DEC 2004 framing" {
     try sink.write(sink.context, reply);
 }
 
+test "deferred PTY acknowledgements resume delivery and do not strand detached readers" {
+    var app = try recoveryTestApplication("unused-recovery-test.lua");
+    defer app.deinit();
+    const first = try app.addSession(app.startup_directory);
+    const second = try app.addSession(app.startup_directory);
+    const Output = struct {
+        fn borrow(token: u32) ?[]const u8 {
+            var bytes: [*c]const u8 = null;
+            var len: usize = 0;
+            return if (platform.c.vex_pty_borrow_output(token, &bytes, &len)) bytes[0..len] else null;
+        }
+
+        fn wait(token: u32) ![]const u8 {
+            var timer = try std.time.Timer.start();
+            while (timer.read() < 5 * std.time.ns_per_s) {
+                if (borrow(token)) |bytes| return bytes;
+                std.Thread.sleep(std.time.ns_per_ms);
+            }
+            return error.TestPtyOutputTimeout;
+        }
+    };
+    const first_token = @intFromEnum(first.id);
+    const second_token = @intFromEnum(second.id);
+    try first.writePty("echo FIRST\r");
+    try second.writePty("echo SECOND\r");
+    _ = try Output.wait(first_token);
+    platform.c.vex_pty_ack_output(first_token, true);
+    _ = try Output.wait(second_token);
+    platform.c.vex_pty_ack_output(second_token, true);
+    try std.testing.expect(Output.borrow(first_token) == null);
+    try std.testing.expect(Output.borrow(second_token) == null);
+
+    const forced_before = platform.c.vex_pty_forced_closures();
+    app.removeSession(second.id);
+    try first.writePty("echo VEX_RESUMED_OUTPUT\r");
+    platform.c.vex_pty_release_output_acks();
+    var timer = try std.time.Timer.start();
+    while (timer.read() < 5 * std.time.ns_per_s) {
+        try first.terminal.feedOutput(try Output.wait(first_token));
+        platform.c.vex_pty_ack_output(first_token, false);
+        if (try first.terminal.containsViewportText("VEX_RESUMED_OUTPUT")) break;
+    } else return error.TestPtyOutputMissing;
+    platform.drainPtyClosures();
+    try std.testing.expect(!platform.c.vex_pty_exists(second_token));
+    try std.testing.expectEqual(forced_before, platform.c.vex_pty_forced_closures());
+}
+
 test "transport failure preserves the pane screen and unrelated sessions; late events are harmless" {
     var app = try recoveryTestApplication("unused-recovery-test.lua");
     defer app.deinit();

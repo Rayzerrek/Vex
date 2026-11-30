@@ -445,18 +445,32 @@ static void invalidateOutputFrame() {
     frameSchedule = FrameSchedule::output;
 }
 
+static bool dispatchingPtyOutput, ptyAcksDeferred;
+
+static bool isPtyOutput(const MSG& message) {
+    return message.hwnd == window && message.message == WM_APP + 1;
+}
+
 static BOOL nextWindowMessage(MSG& message) {
     for (;;) {
-        // Sent messages can arm/cancel the timer while PeekMessage dispatches them, even without queued input.
-        const bool outputPending = frameSchedule == FrameSchedule::output;
-        const DWORD status = MsgWaitForMultipleObjectsEx(outputPending ? 1 : 0, outputPending ? &outputFrameTimer : nullptr,
-            INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-        if (status == WAIT_FAILED) return -1;
-        if (outputPending && status == WAIT_OBJECT_0) {
-            if (frameSchedule == FrameSchedule::output) renderScheduledFrame();
-            continue;
+        if (!ptyAcksDeferred) {
+            // Sent messages can arm/cancel the timer while PeekMessage dispatches them, even without queued input.
+            const bool outputPending = frameSchedule == FrameSchedule::output;
+            const DWORD status = MsgWaitForMultipleObjectsEx(outputPending ? 1 : 0, outputPending ? &outputFrameTimer : nullptr,
+                INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            if (status == WAIT_FAILED) return -1;
+            if (outputPending && status == WAIT_OBJECT_0) {
+                if (frameSchedule == FrameSchedule::output) renderScheduledFrame();
+                continue;
+            }
         }
-        if (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) return message.message == WM_QUIT ? 0 : 1;
+        const bool received = PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE);
+        // Never sleep with a withheld ack. Stop at the first other message (which may enter a nested loop).
+        if (ptyAcksDeferred && (!received || !isPtyOutput(message))) {
+            vex_pty_release_output_acks();
+            ptyAcksDeferred = false;
+        }
+        if (received) return message.message == WM_QUIT ? 0 : 1;
     }
 }
 
@@ -1416,13 +1430,19 @@ static LRESULT CALLBACK windowProcedure(HWND hwnd, UINT message, WPARAM wparam, 
         drawToDc((HDC)wparam);
         return 0;
     case WM_APP + 1: {
+        const bool fromPump = dispatchingPtyOutput;
+        dispatchingPtyOutput = false; // Nested dispatch does not own a turn in the main pump.
         if (wparam > UINT32_MAX) return 0;
         uint32_t token = (uint32_t)wparam;
         const uint8_t* bytes; size_t length;
         if (vex_pty_borrow_output(token, &bytes, &length)) {
             if (!firstOutput) { firstOutput = true; startupMilestone("first PTY output"); }
             bool visible = callbacks.output(callbacks.context, token, bytes, length);
-            vex_pty_ack_output(token);
+            // Posted PTY messages outrank hardware input. Keep parsing the queued blocks in order,
+            // but briefly stop their readers from refilling the queue when input is waiting.
+            const bool defer = fromPump && (ptyAcksDeferred || (HIWORD(GetQueueStatus(QS_INPUT)) & QS_INPUT));
+            vex_pty_ack_output(token, defer);
+            ptyAcksDeferred |= defer;
             // Deadline check also renders when posted pipe events starve WM_TIMER.
             if (visible) invalidateOutputFrame();
             else if (frameSchedule != FrameSchedule::none && GetTickCount64() >= frameDeadline) renderScheduledFrame();
@@ -1857,7 +1877,12 @@ extern "C" int vex_window_run(VexWindowCallbacks value) {
                     if (message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN) {
                         // Do not TranslateMessage a consumed workspace chord into terminal control bytes.
                         if (DispatchMessageW(&message) != 1) TranslateMessage(&message);
-                    } else { TranslateMessage(&message); DispatchMessageW(&message); }
+                    } else {
+                        TranslateMessage(&message);
+                        dispatchingPtyOutput = isPtyOutput(message);
+                        DispatchMessageW(&message);
+                        dispatchingPtyOutput = false;
+                    }
                 }
                 if (status < 0) platformError = (int)GetLastError();
             }

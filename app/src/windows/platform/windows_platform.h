@@ -197,7 +197,8 @@ int vex_pty_foreground_process(VexPty* session, uint8_t* exe_bytes, size_t exe_c
 bool vex_pty_wsl_snapshot(VexPty* session, uint8_t* bytes, size_t capacity, size_t* length);
 /* Private window/pipe bridge: borrowing succeeds once per posted block. */
 bool vex_pty_borrow_output(uint32_t token, const uint8_t** bytes, size_t* length);
-void vex_pty_ack_output(uint32_t token);
+void vex_pty_ack_output(uint32_t token, bool defer);
+void vex_pty_release_output_acks();
 bool vex_pty_exists(uint32_t token);
 void vex_draw_tab(uint32_t index, uint32_t count, bool active, VexTabEdit edit, const uint8_t* title, size_t title_length, const VexAppIcon* icons, size_t icon_count, VexProgramStatus status, bool attention);
 void vex_begin_pane(VexPaneRect bounds, VexPaneRect grid, uint32_t pane_id, bool focused, bool hovered, bool can_focus, bool zoomed, uint8_t hovered_action, const uint8_t* title, size_t title_length, VexAppIcon icon, VexProgramStatus status, bool moving, bool single_pane);

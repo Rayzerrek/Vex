@@ -12,6 +12,8 @@
 
 HWND vex_native_window();
 
+enum OutputState : LONG { outputIdle, outputReady, outputBorrowed, outputDeferred };
+
 struct VexPty {
     uint32_t token;
     HWND window;
@@ -74,7 +76,7 @@ static DWORD WINAPI readPtyOutput(void* context) {
         if (!length) break;
         if (drainOnly || InterlockedCompareExchange(&session->stopping, 0, 0)) continue;
         session->outputLength = length;
-        InterlockedExchange(&session->outputPending, 1);
+        InterlockedExchange(&session->outputPending, outputReady);
         if (!PostMessageW(session->window, WM_APP + 1, session->token, 0)) {
             postSessionError(session, GetLastError());
             // Window destruction can race teardown; keep draining until ConPTY closes.
@@ -408,14 +410,23 @@ extern "C" bool vex_pty_resize(VexPty* session, uint16_t columns, uint16_t rows)
 extern "C" bool vex_pty_borrow_output(uint32_t token, const uint8_t** bytes, size_t* length) {
     if (!bytes || !length) return false;
     auto session = findSession(token);
-    if (!session || InterlockedCompareExchange(&session->outputPending, 2, 1) != 1) return false;
+    if (!session || InterlockedCompareExchange(&session->outputPending, outputBorrowed, outputReady) != outputReady) return false;
     *bytes = session->outputBuffer;
     *length = session->outputLength;
     return true;
 }
-extern "C" void vex_pty_ack_output(uint32_t token) {
+extern "C" void vex_pty_ack_output(uint32_t token, bool defer) {
     auto session = findSession(token);
-    if (session && InterlockedCompareExchange(&session->outputPending, 0, 2) == 2) SetEvent(session->outputConsumed);
+    if (!session) return;
+    if (InterlockedCompareExchange(&session->outputPending, defer ? outputDeferred : outputIdle, outputBorrowed) == outputBorrowed && !defer)
+        SetEvent(session->outputConsumed);
+}
+extern "C" void vex_pty_release_output_acks() {
+    // Detached sessions are already unblocked by close; do not retain native owners here.
+    for (auto session = sessions; session; session = session->next) {
+        if (InterlockedCompareExchange(&session->outputPending, outputIdle, outputDeferred) == outputDeferred)
+            SetEvent(session->outputConsumed);
+    }
 }
 extern "C" bool vex_pty_exists(uint32_t token) { return findSession(token) != nullptr; }
 extern "C" uint32_t vex_pty_process_id(VexPty* session) { return session && session->process ? GetProcessId(session->process) : 0; }
