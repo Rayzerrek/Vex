@@ -18,7 +18,8 @@ struct VexPty {
     uint32_t token;
     HWND window;
     VexPty* next;
-    HANDLE input, output, process, job, reader, writer, exitWatcher, outputConsumed, inputReady;
+    HANDLE input, output, process, job, reader, writer, outputConsumed, inputReady;
+    PTP_WAIT exitWatcher;
     HPCON console;
     VexConptyApi conpty;
     WslProcessProbe* wslProbe;
@@ -91,14 +92,12 @@ static DWORD WINAPI readPtyOutput(void* context) {
     return 0;
 }
 
-static DWORD WINAPI watchProcessExit(void* context) {
+static void CALLBACK watchProcessExit(PTP_CALLBACK_INSTANCE, void* context, PTP_WAIT, TP_WAIT_RESULT) {
     auto session = static_cast<VexPty*>(context);
-    if (WaitForSingleObject(session->process, INFINITE) == WAIT_OBJECT_0 && !InterlockedCompareExchange(&session->stopping, 0, 0)) {
-        DWORD code;
-        if (GetExitCodeProcess(session->process, &code)) PostMessageW(session->window, WM_APP + 4, session->token, code);
-        else postSessionError(session, GetLastError());
-    }
-    return 0;
+    if (InterlockedCompareExchange(&session->stopping, 0, 0)) return;
+    DWORD code;
+    if (GetExitCodeProcess(session->process, &code)) PostMessageW(session->window, WM_APP + 4, session->token, code);
+    else postSessionError(session, GetLastError());
 }
 
 static DWORD WINAPI writePtyInput(void* context) {
@@ -198,8 +197,10 @@ static DWORD startPty(VexPty* session, uint16_t columns, uint16_t rows, VexPtyLa
     DeleteProcThreadAttributeList(attributes);
     HeapFree(GetProcessHeap(), 0, attributes);
     if (!error) {
-        session->exitWatcher = CreateThread(nullptr, 0, watchProcessExit, session, 0, nullptr);
-        if (!session->exitWatcher) error = GetLastError();
+        // Process exit is a one-shot wait; a live pane does not need a dedicated waiter thread.
+        session->exitWatcher = CreateThreadpoolWait(watchProcessExit, session, nullptr);
+        if (session->exitWatcher) SetThreadpoolWait(session->exitWatcher, session->process, nullptr);
+        else error = GetLastError();
     }
     return error;
 }
@@ -259,6 +260,11 @@ static void joinPipeWorker(HANDLE thread) {
 }
 
 static void destroyDetachedPty(VexPty* session) {
+    if (session->exitWatcher) {
+        SetThreadpoolWait(session->exitWatcher, nullptr, nullptr);
+        WaitForThreadpoolWaitCallbacks(session->exitWatcher, TRUE);
+        CloseThreadpoolWait(session->exitWatcher);
+    }
     destroyWslProcessProbe(session->wslProbe);
     joinPipeWorker(session->writer);
     if (session->input) { CloseHandle(session->input); session->input = nullptr; }
@@ -284,8 +290,7 @@ static void destroyDetachedPty(VexPty* session) {
     if (session->process && WaitForSingleObject(session->process, 0) != WAIT_OBJECT_0) TerminateProcess(session->process, 0);
     if (session->job) { CloseHandle(session->job); session->job = nullptr; }
     joinPipeWorker(session->reader);
-    if (session->exitWatcher) WaitForSingleObject(session->exitWatcher, INFINITE);
-    const HANDLE handles[] = { session->input, session->output, session->process, session->reader, session->writer, session->exitWatcher, session->outputConsumed, session->inputReady };
+    const HANDLE handles[] = { session->input, session->output, session->process, session->reader, session->writer, session->outputConsumed, session->inputReady };
     for (HANDLE handle : handles) if (handle) CloseHandle(handle);
     session->inputQueue.release();
     DeleteCriticalSection(&session->inputLock);
