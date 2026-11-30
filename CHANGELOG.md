@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.3.1
+
+- Keep keyboard and pointer input responsive during continuous terminal output without dropping or reordering PTY bytes.
+- Avoid repeated status and foreground-process work; panels hidden by focus mode no longer request grid repaints or poll for foreground processes on output.
+- Use a shared Windows thread pool to watch for process exits instead of one waiting thread per pane.
+- Prioritize the first rendered frame once the graphics device is ready, and skip duplicate layout updates.
+- Clear the D3D12 backbuffer directly and reduce work on successful clipboard writes while preserving failure diagnostics.
+- Increase terminal padding to 12 DIP on all sides and add a 6 DIP workspace margin in Comfortable density.
+
 ## 2.3.0
 
 - Add a collapsible vertical tab sidebar with application icons, drag reorder, and OSC 7501 activity. The original horizontal strip is available in Tab layout; hiding the vertical sidebar does not display a tab in the caption.
@@ -12,9 +21,6 @@
 - Flatten Compact window chrome, make its vertical sidebar narrower and immediate, and use one app icon per tab. Unify the selection treatment in the command palette and shell picker; open the command palette without animation.
 - Expose the custom maximize button to Windows Snap Layouts and cancel caption-button clicks released outside the button.
 - Make Compact split and zoom actions immediate and keep activity glyphs static. Keep split drop outlines aligned with the hit target, and remove motion from shell and path pickers.
-- Clear the D3D12 backbuffer directly to the window background instead of blending a second full-window quad on every frame.
-- Include the failed Win32 step in clipboard-write errors without clearing the selection on failure.
-- Give terminal text more room with 12 DIP of padding on all sides and a 6 DIP workspace margin in Comfortable.
 
 ## 2.1.1
 
