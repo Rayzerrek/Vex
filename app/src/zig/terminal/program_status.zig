@@ -35,7 +35,28 @@ pub const ProgramStatusSummary = struct {
     app: ?[]const u8 = null,
     title: ?[]const u8 = null,
     message: ?[]const u8 = null,
+
+    /// Repaint keys include visible task/message text, not borrowed addresses or grid contents.
+    pub fn presentationKey(self: ProgramStatusSummary) u64 {
+        var hash = std.hash.Wyhash.init(0);
+        const fields = [_]u32{ @intFromEnum(self.state), if (self.kind) |kind| @as(u32, @intFromEnum(kind)) + 1 else 0, self.progress orelse 101 };
+        hash.update(std.mem.asBytes(&fields));
+        for ([_]?[]const u8{ self.app, self.title, self.message }) |field| {
+            const text = boundedStatusText(field orelse "");
+            const len: u64 = text.len;
+            hash.update(std.mem.asBytes(&len));
+            hash.update(text);
+        }
+        return hash.final();
+    }
 };
+
+/// Native label input is bounded to 256 bytes without splitting a parsed UTF-8 codepoint.
+pub fn boundedStatusText(text: []const u8) []const u8 {
+    var len = @min(text.len, 256);
+    if (len < text.len) while (len > 0 and text[len] & 0xc0 == 0x80) : (len -= 1) {};
+    return text[0..len];
+}
 
 fn StatusField(comptime capacity: usize) type {
     return struct {
@@ -81,6 +102,9 @@ pub const ProgramStatusTracker = struct {
     has_program_status: bool = false,
     shell_started_ns: ?u64 = null,
     shell_status: ShellFallback = .none,
+    // Slices point into heap-owned records. Refresh after mutations, not on every PTY block or paint.
+    summary: ProgramStatusSummary = .{},
+    presentation_key: u64 = (ProgramStatusSummary{}).presentationKey(),
     pub const max_records = 256;
 
     /// Releases every record and the bounded pointer list.
@@ -91,6 +115,7 @@ pub const ProgramStatusTracker = struct {
     /// Malformed reports are ignored atomically; allocation failures preserve existing records.
     pub fn applyProgramStatus(self: *ProgramStatusTracker, body: []const u8) !void {
         const report = parseStatusReport(body) orelse return;
+        const previous_count = self.records.items.len;
         switch (report) {
             .clear => |id| {
                 var index: usize = 0;
@@ -101,6 +126,7 @@ pub const ProgramStatusTracker = struct {
                         _ = self.records.orderedRemove(index);
                     } else index += 1;
                 }
+                if (index != previous_count) self.refreshSummary();
             },
             .replace => |value| {
                 var previous: ?usize = null;
@@ -124,6 +150,7 @@ pub const ProgramStatusTracker = struct {
                 }
                 self.records.appendAssumeCapacity(record);
                 self.attention_pending = self.attention_pending or attention;
+                self.refreshSummary();
             },
         }
         self.has_program_status = true;
@@ -187,8 +214,17 @@ pub const ProgramStatusTracker = struct {
         } else self.shell_status = if (now_ns -| started >= 2 * std.time.ns_per_s) .done else .idle;
         self.shell_started_ns = null;
     }
-    /// Chooses highest priority, then most recent update; child records inherit the nearest ancestor app.
     pub fn programStatus(self: *const ProgramStatusTracker) ProgramStatusSummary {
+        return self.summary;
+    }
+
+    fn refreshSummary(self: *ProgramStatusTracker) void {
+        self.summary = self.selectSummary();
+        self.presentation_key = self.summary.presentationKey();
+    }
+
+    /// Chooses highest priority, then most recent update; child records inherit the nearest ancestor app.
+    fn selectSummary(self: *const ProgramStatusTracker) ProgramStatusSummary {
         var selected: ?*const StatusRecord = null;
         for (self.records.items) |record| {
             if (!record.unread and (record.state == .done or record.state == .failed)) continue;
@@ -210,9 +246,13 @@ pub const ProgramStatusTracker = struct {
     }
     /// Dismisses done/error results, retaining blocked records and batch attention until consumed.
     pub fn acknowledgeProgramStatus(self: *ProgramStatusTracker) void {
-        for (self.records.items) |record| if (record.state == .done or record.state == .failed) {
+        var changed = false;
+        for (self.records.items) |record| {
+            if (!record.unread or (record.state != .done and record.state != .failed)) continue;
             record.unread = false;
-        };
+            changed = true;
+        }
+        if (changed) self.refreshSummary();
         switch (self.shell_status) {
             .done, .failed_command, .failed_progress => self.shell_status = .none,
             else => {},
@@ -238,6 +278,7 @@ pub const ProgramStatusTracker = struct {
         }
     }
     fn removeRunningRecords(self: *ProgramStatusTracker) void {
+        const previous_count = self.records.items.len;
         var index: usize = 0;
         while (index < self.records.items.len) {
             const record = self.records.items[index];
@@ -245,11 +286,13 @@ pub const ProgramStatusTracker = struct {
                 self.allocator.destroy(self.records.orderedRemove(index));
             } else index += 1;
         }
+        if (index != previous_count) self.refreshSummary();
     }
     /// Full terminal reset clears records; a soft reset or screen switch does not.
     pub fn resetProgramStatus(self: *ProgramStatusTracker) void {
         for (self.records.items) |record| self.allocator.destroy(record);
         self.records.clearRetainingCapacity();
+        self.refreshSummary();
         self.attention_pending = false;
         self.has_program_status = false;
         self.shell_started_ns = null;
@@ -362,6 +405,37 @@ fn isStatusFormatScalar(scalar: u21) bool {
         0xad, 0x600...0x605, 0x61c, 0x6dd, 0x70f, 0x890...0x891, 0x8e2, 0x180e, 0x200b...0x200f, 0x202a...0x202e, 0x2060...0x2064, 0x2066...0x206f, 0xfeff, 0xfff9...0xfffb, 0x110bd, 0x110cd, 0x13430...0x1343f, 0x1bca0...0x1bca3, 0x1d173...0x1d17a, 0xe0001, 0xe0020...0xe007f => true,
         else => false,
     };
+}
+
+test "cached presentation follows record and inherited app changes" {
+    var tracker: ProgramStatusTracker = .{ .allocator = std.testing.allocator };
+    defer tracker.deinit();
+    const empty = tracker.presentation_key;
+
+    try tracker.applyProgramStatus("state=working:app=build");
+    try tracker.applyProgramStatus("state=blocked:id=task:msg=SGVsbG8=");
+    const blocked = tracker.presentation_key;
+    try std.testing.expect(blocked != empty);
+    try std.testing.expectEqualStrings("build", tracker.programStatus().app.?);
+
+    try tracker.applyProgramStatus("state=blocked:id=task:msg=SGVsbG8=");
+    try std.testing.expectEqual(blocked, tracker.presentation_key);
+    try tracker.applyProgramStatus("state=working:app=runner");
+    try std.testing.expect(tracker.presentation_key != blocked);
+    try std.testing.expectEqualStrings("runner", tracker.programStatus().app.?);
+
+    try tracker.applyProgramStatus("state=done:id=task");
+    const completed = tracker.presentation_key;
+    tracker.onProgramExited();
+    try std.testing.expect(tracker.presentation_key != completed);
+    try std.testing.expectEqual(ProgramStatusState.done, tracker.programStatus().state);
+    try std.testing.expect(tracker.programStatus().app == null);
+    tracker.acknowledgeProgramStatus();
+    try std.testing.expectEqual(empty, tracker.presentation_key);
+
+    try tracker.applyProgramStatus("state=working:id=task");
+    tracker.resetProgramStatus();
+    try std.testing.expectEqual(empty, tracker.presentation_key);
 }
 
 test "OSC 7501 parser replaces fields and follows final duplicate grammar" {

@@ -12,6 +12,8 @@
 
 HWND vex_native_window();
 
+enum OutputState : LONG { outputIdle, outputReady, outputBorrowed, outputDeferred };
+
 struct VexPty {
     uint32_t token;
     HWND window;
@@ -74,7 +76,7 @@ static DWORD WINAPI readPtyOutput(void* context) {
         if (!length) break;
         if (drainOnly || InterlockedCompareExchange(&session->stopping, 0, 0)) continue;
         session->outputLength = length;
-        InterlockedExchange(&session->outputPending, 1);
+        InterlockedExchange(&session->outputPending, outputReady);
         if (!PostMessageW(session->window, WM_APP + 1, session->token, 0)) {
             postSessionError(session, GetLastError());
             // Window destruction can race teardown; keep draining until ConPTY closes.
@@ -408,14 +410,23 @@ extern "C" bool vex_pty_resize(VexPty* session, uint16_t columns, uint16_t rows)
 extern "C" bool vex_pty_borrow_output(uint32_t token, const uint8_t** bytes, size_t* length) {
     if (!bytes || !length) return false;
     auto session = findSession(token);
-    if (!session || InterlockedCompareExchange(&session->outputPending, 2, 1) != 1) return false;
+    if (!session || InterlockedCompareExchange(&session->outputPending, outputBorrowed, outputReady) != outputReady) return false;
     *bytes = session->outputBuffer;
     *length = session->outputLength;
     return true;
 }
-extern "C" void vex_pty_ack_output(uint32_t token) {
+extern "C" void vex_pty_ack_output(uint32_t token, bool defer) {
     auto session = findSession(token);
-    if (session && InterlockedCompareExchange(&session->outputPending, 0, 2) == 2) SetEvent(session->outputConsumed);
+    if (!session) return;
+    if (InterlockedCompareExchange(&session->outputPending, defer ? outputDeferred : outputIdle, outputBorrowed) == outputBorrowed && !defer)
+        SetEvent(session->outputConsumed);
+}
+extern "C" void vex_pty_release_output_acks() {
+    // Detached sessions are already unblocked by close; do not retain native owners here.
+    for (auto session = sessions; session; session = session->next) {
+        if (InterlockedCompareExchange(&session->outputPending, outputIdle, outputDeferred) == outputDeferred)
+            SetEvent(session->outputConsumed);
+    }
 }
 extern "C" bool vex_pty_exists(uint32_t token) { return findSession(token) != nullptr; }
 extern "C" uint32_t vex_pty_process_id(VexPty* session) { return session && session->process ? GetProcessId(session->process) : 0; }
@@ -529,6 +540,12 @@ static SnapshotNode snapshotNodes[4096];
 static size_t snapshotCount = 0;
 static ULONGLONG snapshotTickMs = 0;
 
+static int compareProcessIds(const void* lhs, const void* rhs) {
+    const auto a = *static_cast<const ULONG_PTR*>(lhs);
+    const auto b = *static_cast<const ULONG_PTR*>(rhs);
+    return (a > b) - (a < b);
+}
+
 static void refreshProcessSnapshot() {
     ULONGLONG now = GetTickCount64();
     if (snapshotCount > 0 && now - snapshotTickMs < 50) return;
@@ -593,25 +610,38 @@ extern "C" int vex_pty_foreground_process(VexPty* session, uint8_t* exe_bytes, s
 
     // MSYS can leave live commands behind an already-exited fork parent. The
     // non-breakaway job remains authoritative even when the snapshot tree has a gap.
-    struct JobPids { DWORD assigned, count; ULONG_PTR ids[4096]; } jobPids = {};
-    if (qHead < qTail && session->job &&
-        !QueryInformationJobObject(session->job, JobObjectBasicProcessIdList, &jobPids, sizeof(jobPids), nullptr)) jobPids.count = 0;
-    auto inJob = [&](DWORD pid) {
-        for (DWORD i = 0; i < jobPids.count; ++i) if (jobPids.ids[i] == pid) return true;
+    struct JobPids { DWORD assigned, count; ULONG_PTR ids[4096]; } jobPids;
+    jobPids.count = 0;
+    if (qHead < qTail && session->job) {
+        if (!QueryInformationJobObject(session->job, JobObjectBasicProcessIdList, &jobPids, sizeof(jobPids), nullptr) ||
+            jobPids.count > ARRAYSIZE(jobPids.ids)) jobPids.count = 0;
+        else if (jobPids.count > 1) qsort(jobPids.ids, jobPids.count, sizeof(jobPids.ids[0]), compareProcessIds);
+    }
+    // A parallel build can leave hundreds of job members to check against the system snapshot.
+    const auto inJob = [&](DWORD pid) {
+        size_t first = 0, last = jobPids.count;
+        while (first < last) {
+            const size_t middle = first + (last - first) / 2;
+            const auto candidate = jobPids.ids[middle];
+            if (candidate == pid) return true;
+            if (candidate < pid) first = middle + 1;
+            else last = middle;
+        }
         return false;
     };
 
     DWORD fallbackShellPid = 0;
     const wchar_t* fallbackShellExe = nullptr;
     wchar_t fallbackShellStem[64] = {};
-    while (qHead < qTail) {
+    while (!chosenPid && qHead < qTail) {
         QueueEntry curr = queue[qHead++];
         if (curr.depth >= 12) continue;
 
         for (size_t i = 0; i < snapshotCount; ++i) {
-            DWORD childPid = snapshotNodes[i].pid;
-            const bool orphan = curr.pid == rootPid && inJob(childPid) && !inJob(snapshotNodes[i].ppid);
-            if ((snapshotNodes[i].ppid != curr.pid && !orphan) || childPid == curr.pid || childPid == rootPid) continue;
+            const DWORD childPid = snapshotNodes[i].pid;
+            const DWORD parentPid = snapshotNodes[i].ppid;
+            if (childPid == curr.pid || childPid == rootPid) continue;
+            if (parentPid != curr.pid && (curr.pid != rootPid || !inJob(childPid) || inJob(parentPid))) continue;
             bool alreadyQueued = false;
             for (size_t q = 0; q < qTail; ++q) {
                 if (queue[q].pid == childPid) { alreadyQueued = true; break; }
@@ -627,19 +657,20 @@ extern "C" int vex_pty_foreground_process(VexPty* session, uint8_t* exe_bytes, s
             // from this pane's declared shell, not a global executable-name allowlist.
             bool isShell = (session->declaredShell && wcscmp(session->rootStem, stem) == 0) ||
                 isConfiguredShell(childPid, stem);
-            if (!isShell && !chosenPid) {
+            if (!isShell) {
+                // The first application in breadth-first order wins. Its workers cannot replace it.
                 chosenPid = childPid;
                 chosenExe = snapshotNodes[i].exe;
                 wcscpy_s(chosenStem, stem);
-            } else if (isShell && !fallbackShellPid) {
+                break;
+            }
+            if (!fallbackShellPid) {
                 fallbackShellPid = childPid;
                 fallbackShellExe = snapshotNodes[i].exe;
                 wcscpy_s(fallbackShellStem, stem);
             }
 
-            // Any application owns its workers; launcher arguments are decoded once by the Zig identity parser.
-            const bool expandChildren = isShell;
-            if (expandChildren && qTail < 64) {
+            if (qTail < ARRAYSIZE(queue)) {
                 queue[qTail++] = { childPid, static_cast<uint8_t>(curr.depth + 1) };
             }
         }

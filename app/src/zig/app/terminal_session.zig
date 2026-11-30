@@ -10,7 +10,6 @@ const close_confirmation = @import("../workspace/close_confirmation.zig");
 
 const command_line = @import("../terminal/command_line.zig");
 const terminal_title = @import("../terminal/terminal_title.zig");
-const status_presentation = @import("../terminal/status_presentation.zig");
 
 const copy_effect = @import("copy_feedback.zig");
 
@@ -201,9 +200,9 @@ pub const TerminalSession = struct {
         if (bytes.len == 0) return;
         self.smooth_scroll.clear();
         self.recordApplicationInput();
-        const previous = status_presentation.statusPresentationKey(self.terminal.program_status.programStatus());
+        const previous = self.terminal.program_status.presentation_key;
         self.terminal.program_status.acknowledgeProgramStatus();
-        if (previous != status_presentation.statusPresentationKey(self.terminal.program_status.programStatus())) platform.invalidateWindow();
+        if (previous != self.terminal.program_status.presentation_key) platform.invalidateWindow();
         try self.writePty(bytes);
         if (try self.terminal.revealInput()) {
             self.copy_feedback.clear();

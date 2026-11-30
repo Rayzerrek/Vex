@@ -1,5 +1,6 @@
 const std = @import("std");
 const status = @import("program_status.zig");
+const boundedStatusText = status.boundedStatusText;
 
 /// Plain activity text for tab subtitles; missing reports never imply an idle process.
 pub fn statusText(summary: status.ProgramStatusSummary) []const u8 {
@@ -27,25 +28,6 @@ pub fn statusDetail(summary: status.ProgramStatusSummary) []const u8 {
     if (summary.state == .none) return "";
     if (summary.message) |message| if (message.len > 0) return boundedStatusText(message);
     return statusText(summary);
-}
-/// Native label input is bounded to 256 bytes without splitting a parsed UTF-8 codepoint.
-pub fn boundedStatusText(text: []const u8) []const u8 {
-    var len = @min(text.len, 256);
-    if (len < text.len) while (len > 0 and text[len] & 0xc0 == 0x80) : (len -= 1) {};
-    return text[0..len];
-}
-/// Repaint keys include visible task/message text, not borrowed addresses or terminal-grid contents.
-pub fn statusPresentationKey(summary: status.ProgramStatusSummary) u64 {
-    var hash = std.hash.Wyhash.init(0);
-    const fields = [_]u32{ @intFromEnum(summary.state), if (summary.kind) |kind| @as(u32, @intFromEnum(kind)) + 1 else 0, if (summary.progress) |progress| progress else 101 };
-    hash.update(std.mem.asBytes(&fields));
-    for ([_]?[]const u8{ summary.app, summary.title, summary.message }) |field| {
-        const text = boundedStatusText(field orelse "");
-        const len: u64 = text.len;
-        hash.update(std.mem.asBytes(&len));
-        hash.update(text);
-    }
-    return hash.final();
 }
 
 test "status presentation uses reported tasks, app fallback and truthful activity labels" {
@@ -75,8 +57,8 @@ test "status text boundaries preserve UTF-8 and repaint keys observe text-only c
     try std.testing.expect(std.unicode.utf8ValidateSlice(boundedStatusText(text[0..259])));
     const first = status.ProgramStatusSummary{ .state = .working, .message = "one" };
     const second = status.ProgramStatusSummary{ .state = .working, .message = "two" };
-    try std.testing.expect(statusPresentationKey(first) != statusPresentationKey(second));
+    try std.testing.expect(first.presentationKey() != second.presentationKey());
     const copy = try std.testing.allocator.dupe(u8, "one");
     defer std.testing.allocator.free(copy);
-    try std.testing.expectEqual(statusPresentationKey(first), statusPresentationKey(.{ .state = .working, .message = copy }));
+    try std.testing.expectEqual(first.presentationKey(), (status.ProgramStatusSummary{ .state = .working, .message = copy }).presentationKey());
 }

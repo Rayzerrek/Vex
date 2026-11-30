@@ -141,6 +141,14 @@ repository. Compare matching baseline/candidate builds on the same Windows machi
 alternating runs after warmup. Distinguish CPU microbenchmarks, renderer timings and
 end-to-end measurements; one does not establish the others.
 
+For load acceptance, leave several tabs and splits streaming output, with a
+separate interactive pane. Use actual keyboard input or Win32 `SendInput`, not
+posted `WM_CHAR`, which bypasses Win32's hardware-input queue. Check that typed
+input is acknowledged while output is still running, that background panes retain
+ordered output when revisited, and that closing a busy pane leaves the others
+running. Compare input-to-response percentiles, CPU time and output throughput
+separately; input-to-response is not input-to-present latency.
+
 ## Packaging
 
 See [app/README.md](../app/README.md#package) for ZIP/MSI commands. MSI validation

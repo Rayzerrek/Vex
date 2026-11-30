@@ -27,6 +27,14 @@ Zig owns workspace and session state. Native pipe/probe workers do not borrow
 Zig owners. Closing removes the native token before releasing the session;
 ConPTY teardown runs off the UI thread and shutdown joins cleanup workers.
 
+Each ConPTY reader can publish one borrowed output block at a time. If input is
+waiting, the main window pump can defer acknowledgements for a run of queued PTY
+messages, so those readers cannot immediately post more work ahead of Win32
+input. The pump releases the acknowledgements when it reaches another message
+or an empty queue, before it dispatches that message or waits. This preserves
+Win32 dispatch and PTY byte order without copying the blocks; detaching a session
+also releases its reader.
+
 Expected input, clipboard, settings and launch failures use nonmodal toasts.
 Transport failure isolates its pane and preserves its screen for copying.
 Unknown failures, broken invariants and allocation failures are not silently
@@ -38,6 +46,8 @@ tracking. Visible idle shells poll once per second; foreground applications reta
 200 ms polling. Submission, interruption, EOF and pane activation enable a bounded
 50 ms burst, while ordinary typing and layout changes do not force scans. OSC
 identity/status changes update presentation immediately without a process query.
+Program status selection and its repaint key are cached at record mutations, so
+unrelated PTY output and painting do not traverse the status records.
 WSL queries remain asynchronous, serialized across panes and failure-backed-off;
 after input/activation their minimum interval is 200 ms, otherwise one second.
 Completion posts a token-scoped window event so results do not wait for UI polling.

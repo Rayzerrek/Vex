@@ -737,9 +737,8 @@ pub const TerminalApplication = struct {
         const session = self.findSession(id) orelse return false;
         // Natural process exit can precede its last queued output block.
         if (session.pty.handle == null) return false;
-        const previous_summary = session.terminal.program_status.programStatus();
-        const previous_state = previous_summary.state;
-        const previous = status_presentation.statusPresentationKey(previous_summary);
+        const previous_state = session.terminal.program_status.programStatus().state;
+        const previous = session.terminal.program_status.presentation_key;
         const previous_title = session.terminal.title.generation;
         const previous_attention = session.needs_attention;
         session.terminal.feedOutput(bytes) catch |err| {
@@ -756,16 +755,16 @@ pub const TerminalApplication = struct {
         const attention = session.terminal.program_status.takeAttention();
         session.needs_attention = !visible and (session.needs_attention or attention);
         const title_changed = previous_title != session.terminal.title.generation;
-        const summary = session.terminal.program_status.programStatus();
-        const status_changed = previous != status_presentation.statusPresentationKey(summary) or previous_attention != session.needs_attention;
+        const status_changed = previous != session.terminal.program_status.presentation_key or previous_attention != session.needs_attention;
         const chrome_changed = title_changed or status_changed;
         if (!visible) {
             if (chrome_changed) _ = session.refreshAppIcon(false);
             session.sync_defer_since_ms = null;
             // With no row on screen, only changes to the static attention dot are visible.
             if (!self.settings.horizontal_tabs and self.sidebar_collapsed and !overlays.peekContainsPane(self, id)) {
+                const state = session.terminal.program_status.programStatus().state;
                 return previous_attention != session.needs_attention or
-                    (previous_state != summary.state and (previous_state.needsAttention() or summary.state.needsAttention()));
+                    (previous_state != state and (previous_state.needsAttention() or state.needsAttention()));
             }
             return chrome_changed or overlays.peekContainsPane(self, id);
         }
@@ -2183,6 +2182,53 @@ test "maximum clipboard paste fits with DEC 2004 framing" {
     @memset(reply, 'r');
     // Protocol traffic retains capacity even if the writer has not drained any paste bytes.
     try sink.write(sink.context, reply);
+}
+
+test "deferred PTY acknowledgements resume delivery and do not strand detached readers" {
+    var app = try recoveryTestApplication("unused-recovery-test.lua");
+    defer app.deinit();
+    const first = try app.addSession(app.startup_directory);
+    const second = try app.addSession(app.startup_directory);
+    const Output = struct {
+        fn borrow(token: u32) ?[]const u8 {
+            var bytes: [*c]const u8 = null;
+            var len: usize = 0;
+            return if (platform.c.vex_pty_borrow_output(token, &bytes, &len)) bytes[0..len] else null;
+        }
+
+        fn wait(token: u32) ![]const u8 {
+            var timer = try std.time.Timer.start();
+            while (timer.read() < 5 * std.time.ns_per_s) {
+                if (borrow(token)) |bytes| return bytes;
+                std.Thread.sleep(std.time.ns_per_ms);
+            }
+            return error.TestPtyOutputTimeout;
+        }
+    };
+    const first_token = @intFromEnum(first.id);
+    const second_token = @intFromEnum(second.id);
+    try first.writePty("echo FIRST\r");
+    try second.writePty("echo SECOND\r");
+    _ = try Output.wait(first_token);
+    platform.c.vex_pty_ack_output(first_token, true);
+    _ = try Output.wait(second_token);
+    platform.c.vex_pty_ack_output(second_token, true);
+    try std.testing.expect(Output.borrow(first_token) == null);
+    try std.testing.expect(Output.borrow(second_token) == null);
+
+    const forced_before = platform.c.vex_pty_forced_closures();
+    app.removeSession(second.id);
+    try first.writePty("echo VEX_RESUMED_OUTPUT\r");
+    platform.c.vex_pty_release_output_acks();
+    var timer = try std.time.Timer.start();
+    while (timer.read() < 5 * std.time.ns_per_s) {
+        try first.terminal.feedOutput(try Output.wait(first_token));
+        platform.c.vex_pty_ack_output(first_token, false);
+        if (try first.terminal.containsViewportText("VEX_RESUMED_OUTPUT")) break;
+    } else return error.TestPtyOutputMissing;
+    platform.drainPtyClosures();
+    try std.testing.expect(!platform.c.vex_pty_exists(second_token));
+    try std.testing.expectEqual(forced_before, platform.c.vex_pty_forced_closures());
 }
 
 test "transport failure preserves the pane screen and unrelated sessions; late events are harmless" {
