@@ -737,9 +737,8 @@ pub const TerminalApplication = struct {
         const session = self.findSession(id) orelse return false;
         // Natural process exit can precede its last queued output block.
         if (session.pty.handle == null) return false;
-        const previous_summary = session.terminal.program_status.programStatus();
-        const previous_state = previous_summary.state;
-        const previous = status_presentation.statusPresentationKey(previous_summary);
+        const previous_state = session.terminal.program_status.programStatus().state;
+        const previous = session.terminal.program_status.presentation_key;
         const previous_title = session.terminal.title.generation;
         const previous_attention = session.needs_attention;
         session.terminal.feedOutput(bytes) catch |err| {
@@ -756,16 +755,16 @@ pub const TerminalApplication = struct {
         const attention = session.terminal.program_status.takeAttention();
         session.needs_attention = !visible and (session.needs_attention or attention);
         const title_changed = previous_title != session.terminal.title.generation;
-        const summary = session.terminal.program_status.programStatus();
-        const status_changed = previous != status_presentation.statusPresentationKey(summary) or previous_attention != session.needs_attention;
+        const status_changed = previous != session.terminal.program_status.presentation_key or previous_attention != session.needs_attention;
         const chrome_changed = title_changed or status_changed;
         if (!visible) {
             if (chrome_changed) _ = session.refreshAppIcon(false);
             session.sync_defer_since_ms = null;
             // With no row on screen, only changes to the static attention dot are visible.
             if (!self.settings.horizontal_tabs and self.sidebar_collapsed and !overlays.peekContainsPane(self, id)) {
+                const state = session.terminal.program_status.programStatus().state;
                 return previous_attention != session.needs_attention or
-                    (previous_state != summary.state and (previous_state.needsAttention() or summary.state.needsAttention()));
+                    (previous_state != state and (previous_state.needsAttention() or state.needsAttention()));
             }
             return chrome_changed or overlays.peekContainsPane(self, id);
         }
