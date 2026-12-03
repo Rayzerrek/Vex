@@ -6,6 +6,7 @@
 #include "icon_contrast.h"
 #include "node_icon.h"
 #include "pi_icon.h"
+#include "windows_com.h"
 
 namespace vex::dialog {
 COLORREF color(uint32_t rgb) { return RGB((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255); }
@@ -15,8 +16,9 @@ COLORREF blend(COLORREF a, COLORREF b, float amount) {
                (BYTE)lroundf(GetGValue(a) + (GetGValue(b) - GetGValue(a)) * amount),
                (BYTE)lroundf(GetBValue(a) + (GetBValue(b) - GetBValue(a)) * amount));
 }
-COLORREF surfaceColor() { return blend(color(host.model.palette.pane_bg), color(host.model.palette.text_primary), host.model.palette.is_dark ? 0.045f : 0.015f); }
-COLORREF fieldColor() { return blend(surfaceColor(), color(host.model.palette.text_primary), 0.055f); }
+COLORREF surfaceColor() { return color(host.model.palette.window_bg); }
+COLORREF cardColor() { return blend(surfaceColor(), RGB(255, 255, 255), host.model.palette.is_dark ? 0.035f : 0.65f); }
+COLORREF fieldColor() { return blend(cardColor(), RGB(255, 255, 255), host.model.palette.is_dark ? 0.045f : 1.0f); }
 COLORREF selectionColor() { return blend(surfaceColor(), color(host.model.palette.accent), host.model.palette.is_dark ? 0.44f : 0.20f); }
 int listRowHeight() { return host.model.kind == 9 ? 64 : host.model.kind == 2 ? 32 : 58; }
 float themeGridWidth() { return fminf(preferredThemeGridWidth, host.width - 32); }
@@ -447,8 +449,98 @@ void drawListItem(const DRAWITEMSTRUCT& draw) {
         roundedFill(draw.hDC, mark, color(host.model.palette.accent), color(host.model.palette.accent), px(3));
     }
 }
+static RendererComPtr<ID2D1Factory> stepFactory;
+static RendererComPtr<ID2D1DCRenderTarget> stepTarget;
+static RendererComPtr<ID2D1SolidColorBrush> stepBrush;
+static RendererComPtr<ID2D1PathGeometry> stepChevron;
+static RendererComPtr<ID2D1StrokeStyle> stepStroke;
+
+void releaseStepChevronResources() {
+    stepBrush.Reset();
+    stepTarget.Reset();
+    stepStroke.Reset();
+    stepChevron.Reset();
+    stepFactory.Reset();
+}
+
+static bool ensureStepChevron() {
+    if (!stepFactory && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &stepFactory))) return false;
+    if (!stepChevron) {
+        RendererComPtr<ID2D1GeometrySink> sink;
+        if (FAILED(stepFactory->CreatePathGeometry(&stepChevron))) return false;
+        if (FAILED(stepChevron->Open(&sink))) { stepChevron.Reset(); return false; }
+        // Same geometry as the Sweep stepper, including its round caps and join.
+        sink->BeginFigure(D2D1::Point2F(-4.2f, -1.9f), D2D1_FIGURE_BEGIN_HOLLOW);
+        sink->AddLine(D2D1::Point2F(0.0f, 1.9f));
+        sink->AddLine(D2D1::Point2F(4.2f, -1.9f));
+        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+        if (FAILED(sink->Close())) { stepChevron.Reset(); return false; }
+    }
+    if (!stepStroke) {
+        const auto style = D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+            D2D1_CAP_STYLE_FLAT, D2D1_LINE_JOIN_ROUND);
+        if (FAILED(stepFactory->CreateStrokeStyle(style, nullptr, 0, &stepStroke))) return false;
+    }
+    if (!stepTarget) {
+        const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96.0f, 96.0f);
+        if (FAILED(stepFactory->CreateDCRenderTarget(&props, &stepTarget))) return false;
+        if (FAILED(stepTarget->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), &stepBrush))) {
+            stepTarget.Reset();
+            return false;
+        }
+        stepTarget->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    }
+    return true;
+}
+
+static bool drawStepChevron(HDC dc, RECT bounds, bool up, COLORREF fill, COLORREF ink) {
+    // The D2D surface clears on each draw; keep the outer focus outline intact.
+    InflateRect(&bounds, -px(3), -px(2));
+    if (!ensureStepChevron() || FAILED(stepTarget->BindDC(dc, &bounds))) return false;
+    const auto d2dColor = [](COLORREF c) { return D2D1::ColorF(GetRValue(c) / 255.0f, GetGValue(c) / 255.0f, GetBValue(c) / 255.0f, 1.0f); };
+    const float s = host.scale;
+    stepTarget->BeginDraw();
+    stepTarget->Clear(d2dColor(fill));
+    stepTarget->SetTransform(D2D1::Matrix3x2F::Scale(s, up ? -s : s) *
+        D2D1::Matrix3x2F::Translation((bounds.right - bounds.left) * 0.5f, (bounds.bottom - bounds.top) * 0.5f));
+    stepBrush->SetColor(d2dColor(ink));
+    stepTarget->DrawGeometry(stepChevron.Get(), stepBrush.Get(), 1.4f, stepStroke.Get());
+    stepTarget->SetTransform(D2D1::Matrix3x2F::Identity());
+    if (SUCCEEDED(stepTarget->EndDraw())) return true;
+    stepBrush.Reset();
+    stepTarget.Reset();
+    return false;
+}
+
 void drawDialogButton(const DRAWITEMSTRUCT& draw) {
     const int id = (int)draw.CtlID;
+    if (id == sizeUpId || id == sizeDownId) {
+        const RECT bounds = draw.rcItem;
+        const COLORREF ink = color(host.model.palette.text_primary);
+        const bool focused = GetFocus() == draw.hwndItem;
+        const bool pressed = (draw.itemState & ODS_SELECTED) != 0;
+        POINT cursor;
+        const bool hover = GetCursorPos(&cursor) && WindowFromPoint(cursor) == draw.hwndItem;
+        SetDCBrushColor(draw.hDC, fieldColor());
+        FillRect(draw.hDC, &bounds, reinterpret_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        const COLORREF fill = blend(fieldColor(), ink, pressed ? 0.18f : hover ? 0.09f : 0.0f);
+        if (pressed || hover || focused) {
+            roundedFill(draw.hDC, bounds, fill, focused ? blend(surfaceColor(), ink, 0.52f) : fill, px(6));
+        }
+        const COLORREF arrow = hover || focused ? ink : color(host.model.palette.text_muted);
+        if (drawStepChevron(draw.hDC, bounds, id == sizeUpId, fill, arrow)) return;
+        Gdiplus::Graphics graphics(draw.hDC);
+        graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        Gdiplus::Pen pen(Gdiplus::Color(255, GetRValue(arrow), GetGValue(arrow), GetBValue(arrow)), 1.4f * host.scale);
+        pen.SetStartCap(Gdiplus::LineCapRound); pen.SetEndCap(Gdiplus::LineCapRound);
+        pen.SetLineJoin(Gdiplus::LineJoinRound);
+        const float x = (bounds.left + bounds.right) * 0.5f, y = (bounds.top + bounds.bottom) * 0.5f;
+        const float dy = host.scale * (id == sizeUpId ? 1.9f : -1.9f), dx = 4.2f * host.scale;
+        const Gdiplus::PointF points[] = { { x - dx, y + dy }, { x, y - dy }, { x + dx, y + dy } };
+        graphics.DrawLines(&pen, points, 3);
+        return;
+    }
     const bool navigation = id >= firstPageId && id < firstPageId + 4;
     const bool toggle = id == blinkId || id == copyOnSelectId || id == confirmCloseId || id == activePaneBorderId;
     const bool checked = navigation ? (int)host.page == id - firstPageId : id == blinkId ? host.draft.cursor_blink : id == confirmCloseId ? host.draft.confirm_close : id == activePaneBorderId ? host.draft.active_pane_border : id == copyOnSelectId && host.draft.copy_on_select;
@@ -458,7 +550,7 @@ void drawDialogButton(const DRAWITEMSTRUCT& draw) {
     const bool secondary = id == addShellId;
     FillRect(draw.hDC, &draw.rcItem, toggle || secondary ? host.field : host.background);
     COLORREF surface = checked || pressed ? fieldColor() : surfaceColor();
-    if (toggle) surface = pressed ? blend(color(host.model.palette.pane_bg), color(host.model.palette.text_primary), 0.05f) : color(host.model.palette.pane_bg);
+    if (toggle) surface = pressed ? blend(cardColor(), color(host.model.palette.text_primary), 0.05f) : cardColor();
     if (secondary) surface = pressed ? selectionColor() : fieldColor();
     COLORREF border = navigation && checked ? color(host.model.palette.border) : surface;
     if (GetFocus() == draw.hwndItem) border = color(host.model.palette.accent);
@@ -471,7 +563,7 @@ void drawDialogButton(const DRAWITEMSTRUCT& draw) {
     }
     if (closing && !primary) border = GetFocus() == draw.hwndItem ? color(host.model.palette.accent) : color(host.model.palette.border);
     // An idle row is the card itself; only press and keyboard focus draw a shape.
-    if (!toggle || pressed || GetFocus() == draw.hwndItem) roundedFill(draw.hDC, bounds, surface, border, px(navigation ? 22 : toggle ? 12 : closing ? 12 : 14));
+    if (!toggle || pressed || GetFocus() == draw.hwndItem) roundedFill(draw.hDC, bounds, surface, border, px(navigation ? 12 : 10));
     if (id == closeId) {
         Gdiplus::Graphics graphics(draw.hDC);
         graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
@@ -508,14 +600,14 @@ void drawDialogButton(const DRAWITEMSTRUCT& draw) {
         roundedFill(draw.hDC, toggle, track, stroke, px(20));
         Gdiplus::Graphics graphics(draw.hDC);
         graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-        const COLORREF thumb = host.model.palette.is_dark ? RGB(238, 241, 244) : RGB(255, 255, 255);
+        const COLORREF thumb = blend(color(host.model.palette.text_muted), host.model.palette.is_dark ? RGB(32, 32, 32) : RGB(255, 255, 255), position);
         Gdiplus::SolidBrush ink(Gdiplus::Color(255, GetRValue(thumb), GetGValue(thumb), GetBValue(thumb)));
         graphics.FillEllipse(&ink, toggle.left + host.scale * (3.0f + 16.0f * position), toggle.top + host.scale * 3.0f, host.scale * 14.0f, host.scale * 14.0f);
         bounds.right = toggle.left - px(16);
         bounds.left += px(12);
         const wchar_t* detail = id == blinkId ? L"Blink the cursor while a pane has focus."
             : id == copyOnSelectId ? L"Copy selected text to the clipboard automatically."
-            : id == activePaneBorderId ? L"Outline the focused pane with a border in the theme accent."
+            : id == activePaneBorderId ? L"Outline the focused pane with a visible border."
             : L"Ask before closing panes, tabs or Vex while programs are running.";
         if (host.height >= 430) {
             RECT title = { bounds.left, bounds.top + px(6), bounds.right, bounds.top + px(28) };
@@ -546,7 +638,7 @@ void paintDialogSurface(HDC dc) {
     roundedFill(dc, bounds, surfaceColor(), color(host.model.palette.border), px(16));
     if (host.model.kind == 4) {
         const auto g = settingsGeometry(host.page);
-        const COLORREF cardFill = color(host.model.palette.pane_bg);
+        const COLORREF cardFill = cardColor();
         const COLORREF hairline = blend(cardFill, color(host.model.palette.border), 0.7f);
         SetBkMode(dc, TRANSPARENT);
         for (int i = 0; i < g.cardCount; ++i) {
@@ -557,7 +649,7 @@ void paintDialogSurface(HDC dc) {
             SelectObject(dc, previous);
             const auto& card = g.cards[i];
             RECT body = { px(g.left), px(card.top), px(g.right), px(card.top + card.rows * g.rowHeight) };
-            roundedFill(dc, body, cardFill, hairline, px(16));
+            roundedFill(dc, body, cardFill, hairline, px(12));
             SetDCBrushColor(dc, hairline);
             for (int row = 1; row < card.rows; ++row) {
                 const int y = px(card.top + row * g.rowHeight);
@@ -588,11 +680,17 @@ void paintDialogSurface(HDC dc) {
         }
         if (host.page == SettingsPage::terminal) {
             HWND edit = GetDlgItem(host.window, sizeId);
-            RECT field; GetWindowRect(edit, &field);
-            MapWindowPoints(nullptr, host.window, reinterpret_cast<POINT*>(&field), 2);
-            InflateRect(&field, px(8), px(6));
+            const RECT field = fontSizeFrame();
             const COLORREF warning = host.model.palette.is_dark ? RGB(229, 164, 124) : RGB(155, 75, 40);
-            roundedFill(dc, field, fieldColor(), host.fontSizeInvalid ? warning : color(GetFocus() == edit ? host.model.palette.accent : host.model.palette.border), px(12));
+            roundedFill(dc, field, fieldColor(), host.fontSizeInvalid ? warning : color(GetFocus() == edit ? host.model.palette.accent : host.model.palette.border), px(10));
+            RECT mark = { field.left + px(8), field.top, field.left + px(30), field.bottom };
+            SelectObject(dc, host.font); SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, color(host.model.palette.text_muted));
+            DrawTextW(dc, L"Aa", -1, &mark, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+            const int divider = field.right - px(27);
+            const RECT rule = { divider, field.top + px(5), divider + 1, field.bottom - px(5) };
+            SetDCBrushColor(dc, color(host.model.palette.border));
+            FillRect(dc, &rule, reinterpret_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
         }
         if (!g.compact) {
             RECT hint = { 0, px(host.height - 34), px(host.width), px(host.height - 12) };

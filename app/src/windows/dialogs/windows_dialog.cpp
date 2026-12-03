@@ -172,16 +172,18 @@ void setFontSizeInvalid(bool invalid) {
     if (host.fontSizeInvalid == invalid) return;
     host.fontSizeInvalid = invalid;
     SetDlgItemTextW(host.window, fontSizeDetailId, invalid ? L"Enter a size between 9 and 32 pt" : L"Terminal text size · 9–32 pt");
-    // The field frame belongs to the dialog surface, so the surface must repaint to change its border.
-    RECT field; GetWindowRect(GetDlgItem(host.window, sizeId), &field);
-    MapWindowPoints(nullptr, host.window, reinterpret_cast<POINT*>(&field), 2);
-    InflateRect(&field, px(8), px(6));
-    InvalidateRect(host.window, &field, FALSE);
+    invalidateFontSizeFrame();
+}
+void stepFontSize(int delta) {
+    // The draft retains the last valid size even while the user is editing an incomplete value.
+    const int next = (int)host.draft.font_size + delta;
+    const UINT bounded = next < minFontSize ? minFontSize : next > maxFontSize ? maxFontSize : next;
+    if (bounded != host.draft.font_size || host.fontSizeInvalid) SetDlgItemInt(host.window, sizeId, bounded, FALSE);
 }
 void applySettingsFontSize(bool restoreInvalid) {
     BOOL valid = FALSE;
     const UINT size = GetDlgItemInt(host.window, sizeId, &valid, FALSE);
-    if (!valid || size < 9 || size > 32) {
+    if (!valid || size < minFontSize || size > maxFontSize) {
         if (restoreInvalid) {
             wchar_t text[8]; swprintf(text, 8, L"%u", host.draft.font_size);
             host.synchronizing = true;
@@ -309,7 +311,7 @@ INT_PTR CALLBACK dialogProcedure(HWND window, UINT message, WPARAM wparam, LPARA
         host.heading = CreateFontW(-px(headingSize()), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
         host.symbols = CreateFontW(-px(22), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe MDL2 Assets");
         host.background = CreateSolidBrush(surfaceColor());
-        host.field = CreateSolidBrush(color(host.model.palette.pane_bg));
+        host.field = CreateSolidBrush(cardColor());
         RECT owner; GetClientRect(host.owner, &owner);
         POINT origin = { 0, 0 }; ClientToScreen(host.owner, &origin);
         const float width = fminf(dialogWidth(), (owner.right - owner.left) / host.scale - 32);
@@ -362,6 +364,10 @@ INT_PTR CALLBACK dialogProcedure(HWND window, UINT message, WPARAM wparam, LPARA
         }
         if (LOWORD(wparam) == sizeId && (HIWORD(wparam) == EN_CHANGE || HIWORD(wparam) == EN_KILLFOCUS)) {
             applySettingsFontSize(HIWORD(wparam) == EN_KILLFOCUS);
+            return TRUE;
+        }
+        if ((LOWORD(wparam) == sizeUpId || LOWORD(wparam) == sizeDownId) && HIWORD(wparam) == BN_CLICKED) {
+            stepFontSize(LOWORD(wparam) == sizeUpId ? 1 : -1);
             return TRUE;
         }
         if (LOWORD(wparam) == fontId && HIWORD(wparam) == CBN_SELCHANGE) {
@@ -537,13 +543,13 @@ INT_PTR CALLBACK dialogProcedure(HWND window, UINT message, WPARAM wparam, LPARA
         const bool muted = id == descriptionId || id == shellDetailId || id == customShellDetailId || id == fontDetailId || id == fontSizeDetailId || id == densityDetailId || id == 213;
         SetTextColor(dc, id == shellErrorId || (id == fontSizeDetailId && host.fontSizeInvalid) ? (host.model.palette.is_dark ? RGB(229, 164, 124) : RGB(155, 75, 40)) : color(muted ? host.model.palette.text_muted : host.model.palette.text_primary));
         const bool card = host.model.kind == 4 && (id == sizeId || id == shellId || id == fontId || id == fontLabelId || id == fontDetailId || id == fontSizeLabelId || id == fontSizeDetailId ||
-        id == shellLabelId || id == shellDetailId || id == customShellLabelId || id == customShellDetailId);
+        id == shellLabelId || id == shellDetailId || id == customShellLabelId || id == customShellDetailId || id == tabLayoutLabelId);
         if (id == queryId || id == sizeId || id == shellNameId || id == shellProgramId || id == shellArgumentsId) {
             SetBkColor(dc, fieldColor());
             SetDCBrushColor(dc, fieldColor());
             return reinterpret_cast<INT_PTR>(GetStockObject(DC_BRUSH));
         }
-        SetBkColor(dc, card ? color(host.model.palette.pane_bg) : surfaceColor());
+        SetBkColor(dc, card ? cardColor() : surfaceColor());
         return reinterpret_cast<INT_PTR>(card ? host.field : host.background);
     }
     case WM_SETCURSOR:
@@ -599,6 +605,7 @@ void drawTerminalDialogBackdrop(UiRenderer& target, UiBrush& brush, float scale)
 }
 void destroyTerminalDialogs() {
     closeDialog(false); host.owner = nullptr;
+    releaseStepChevronResources();
     if (host.graphicsToken) { Gdiplus::GdiplusShutdown(host.graphicsToken); host.graphicsToken = 0; }
 }
 void repositionTerminalDialogs() {
@@ -772,7 +779,7 @@ extern "C" int vex_dialog_open(VexDialogRequest request) {
         HWND list = GetDlgItem(host.window, listControlId);
         if (paletteChanged) {
             HBRUSH background = CreateSolidBrush(surfaceColor());
-            HBRUSH field = CreateSolidBrush(color(host.model.palette.pane_bg));
+            HBRUSH field = CreateSolidBrush(cardColor());
             if (background && field) { DeleteObject(host.background); DeleteObject(host.field); host.background = background; host.field = field; }
             else { if (background) DeleteObject(background); if (field) DeleteObject(field); }
             BOOL dark = host.model.palette.is_dark ? TRUE : FALSE;

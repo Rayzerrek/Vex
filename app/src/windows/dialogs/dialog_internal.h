@@ -16,6 +16,8 @@ constexpr int customShellLabelId = 140, customShellDetailId = 141, fontDetailId 
 constexpr int densityLabelId = 143, densityDetailId = 144, densityId = 145, activePaneBorderId = 146;
 constexpr int tabSidebarId = 147;
 constexpr int tabLayoutLabelId = 148;
+constexpr int sizeUpId = 149, sizeDownId = 150, sizeFrameId = 151;
+constexpr int minFontSize = 9, maxFontSize = 32;
 inline unsigned tabLayoutChoice(const VexUserSettings& settings) {
     return settings.horizontal_tabs ? 2u : settings.show_tab_sidebar ? 0u : 1u;
 }
@@ -73,6 +75,7 @@ int px(float dip);
 COLORREF blend(COLORREF a, COLORREF b, float amount);
 COLORREF surfaceColor();
 COLORREF fieldColor();
+COLORREF cardColor();
 COLORREF selectionColor();
 int listRowHeight();
 constexpr float preferredThemeGridWidth = 548, preferredThemeGridHeight = 350;
@@ -91,12 +94,16 @@ struct SettingsGeometry {
 };
 SettingsGeometry settingsGeometry(SettingsPage page);
 bool settingsRect(int id, float& x, float& y, float& width, float& height);
+RECT fontSizeFrame();
+void stepFontSize(int delta);
+void invalidateFontSizeFrame();
 HFONT controlFont(int id);
 void roundedFill(HDC dc, RECT bounds, COLORREF fill, COLORREF border, int diameter);
 void drawSymbol(HDC dc, const wchar_t* symbol, RECT bounds, COLORREF ink);
 void drawListItem(const DRAWITEMSTRUCT& draw);
 void drawComboItem(const DRAWITEMSTRUCT& draw);
 void drawDialogButton(const DRAWITEMSTRUCT& draw);
+void releaseStepChevronResources();
 void paintDialogSurface(HDC dc);
 void acceptDialog();
 void notify(uint32_t event, uint32_t value = 0, const uint8_t* text = nullptr, size_t length = 0, VexUserSettings settings = {});

@@ -1,6 +1,6 @@
 const std = @import("std");
 
-/// Built-in terminal color scheme and ANSI 16-color palette with bespoke UI accent.
+/// Built-in terminal color scheme and ANSI 16-color palette.
 pub const TerminalTheme = struct {
     name: []const u8,
     subtitle: []const u8,
@@ -34,43 +34,25 @@ pub const ChromePalette = struct {
     is_dark: bool,
 
     pub fn fromTheme(theme: TerminalTheme) ChromePalette {
-        const bg = theme.background;
-        const fg = theme.foreground;
-        const accent = theme.accent;
-        const titlebar_bg = mix(bg, accent, 0.035);
-        if (theme.is_dark) {
-            // Keep the structural layer close to the terminal; crushed black
-            // gutters make tinted themes feel like unrelated floating panels.
-            return .{
-                .window_bg = titlebar_bg,
-                .titlebar_bg = titlebar_bg,
-                .border = mix(bg, fg, 0.18),
-                .pane_bg = bg,
-                .pane_header_bg = mix(bg, accent, 0.045),
-                .active_tab_bg = mix(mix(bg, accent, 0.065), fg, 0.055),
-                .active_tab_border = mix(bg, accent, 0.62),
-                .inactive_tab_hover_bg = mix(bg, fg, 0.055),
-                .text_primary = fg,
-                .text_muted = mix(fg, bg, 0.28),
-                .accent = accent,
-                .is_dark = true,
-            };
-        } else {
-            return .{
-                .window_bg = titlebar_bg,
-                .titlebar_bg = titlebar_bg,
-                .border = mix(bg, fg, 0.18),
-                .pane_bg = bg,
-                .pane_header_bg = mix(bg, accent, 0.045),
-                .active_tab_bg = mix(bg, 0xFFFFFF, 0.52),
-                .active_tab_border = mix(bg, accent, 0.62),
-                .inactive_tab_hover_bg = mix(bg, accent, 0.085),
-                .text_primary = darken(fg, 0.08),
-                .text_muted = mix(fg, bg, 0.20),
-                .accent = accent,
-                .is_dark = false,
-            };
-        }
+        // The terminal keeps its own colors; the surrounding controls follow the window appearance.
+        const dark = theme.is_dark;
+        const base: u32 = if (dark) 0x202020 else 0xF3F3F3;
+        const ink: u32 = if (dark) 0xF5F5F5 else 0x1B1B1B;
+        const accent: u32 = if (dark) 0xC4C4C4 else 0x525252;
+        return .{
+            .window_bg = base,
+            .titlebar_bg = base,
+            .border = mix(base, ink, 0.16),
+            .pane_bg = theme.background,
+            .pane_header_bg = mix(base, ink, 0.04),
+            .active_tab_bg = if (dark) 0x343434 else 0xFFFFFF,
+            .active_tab_border = mix(base, accent, 0.38),
+            .inactive_tab_hover_bg = mix(base, ink, 0.08),
+            .text_primary = ink,
+            .text_muted = if (dark) 0xB8B8B8 else 0x616161,
+            .accent = accent,
+            .is_dark = dark,
+        };
     }
 };
 
@@ -323,6 +305,11 @@ test "bespoke materials retain readable text in both appearances" {
     for (themes) |theme| {
         const chrome = theme.chromePalette();
         try std.testing.expectEqual(chrome.titlebar_bg, chrome.window_bg);
+        try std.testing.expectEqual(theme.background, chrome.pane_bg);
+        for ([_]u32{ chrome.window_bg, chrome.border, chrome.pane_header_bg, chrome.active_tab_bg, chrome.active_tab_border, chrome.inactive_tab_hover_bg, chrome.text_primary, chrome.text_muted, chrome.accent }) |tone| {
+            try std.testing.expectEqual(tone & 0xFF, (tone >> 8) & 0xFF);
+            try std.testing.expectEqual(tone & 0xFF, tone >> 16);
+        }
         try std.testing.expect(contrast(theme.foreground, theme.background) >= 7);
         try std.testing.expect(contrast(theme.foreground, theme.selection_background) >= 4.5);
         try std.testing.expect(contrast(theme.cursor, theme.background) >= 3);

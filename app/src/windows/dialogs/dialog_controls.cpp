@@ -360,6 +360,17 @@ bool installListOverlay(HWND control, bool horizontal, HWND combo = nullptr) {
 }
 LRESULT CALLBACK dialogControlInput(HWND control, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR, DWORD_PTR) {
     const bool button = (GetWindowLongPtrW(control, GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW;
+    const int id = GetDlgCtrlID(control);
+    if (id == sizeUpId || id == sizeDownId) {
+        if (message == WM_MOUSEMOVE) {
+            TRACKMOUSEEVENT track = { sizeof(track), TME_QUERY, control, 0 };
+            if (TrackMouseEvent(&track) && !(track.dwFlags & TME_LEAVE)) {
+                track = { sizeof(track), TME_LEAVE, control, 0 };
+                TrackMouseEvent(&track);
+                InvalidateRect(control, nullptr, FALSE);
+            }
+        } else if (message == WM_MOUSELEAVE) InvalidateRect(control, nullptr, FALSE);
+    }
     // Owner-drawn buttons do not advertise a default-pushbutton style to IsDialogMessage.
     // Claim Enter so keyboard navigation activates the focused button, like Space does.
     if (button && message == WM_GETDLGCODE && lparam) {
@@ -436,7 +447,7 @@ LRESULT CALLBACK themedCombo(HWND control, UINT message, WPARAM wparam, LPARAM l
             FillRect(dc, &bounds, GetDlgCtrlID(control) == densityId ? host.background : host.field);
             RECT field = bounds; InflateRect(&field, -1, -1);
             const bool focus = GetFocus() == control;
-            const COLORREF stroke = focus ? color(host.model.palette.accent) : blend(fieldColor(), color(host.model.palette.border), 0.72f);
+            const COLORREF stroke = focus ? color(host.model.palette.accent) : color(host.model.palette.border);
             roundedFill(dc, field, fieldColor(), stroke, px(12));
             wchar_t text[256]; GetWindowTextW(control, text, 256);
             RECT label = field; label.left += px(12); label.right -= px(32);
@@ -479,6 +490,10 @@ LRESULT CALLBACK themedCombo(HWND control, UINT message, WPARAM wparam, LPARAM l
 LRESULT CALLBACK selectableText(HWND control, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR, DWORD_PTR) {
     // Classic Win32 edits insert DEL for Ctrl+Backspace instead of deleting a word.
     const int id = GetDlgCtrlID(control);
+    if (id == sizeId && message == WM_KEYDOWN && (wparam == VK_UP || wparam == VK_DOWN)) {
+        stepFontSize(wparam == VK_UP ? 1 : -1);
+        return 0;
+    }
     if ((id == queryId || id == shellNameId || id == shellProgramId || id == shellArgumentsId) && message == WM_CHAR && wparam == 127) {
         DWORD start = 0, end = 0;
         SendMessageW(control, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
@@ -527,7 +542,8 @@ LRESULT CALLBACK selectableText(HWND control, UINT message, WPARAM wparam, LPARA
         return 0;
     }
     const LRESULT result = DefSubclassProc(control, message, wparam, lparam);
-    if ((id == sizeId || id == shellNameId || id == shellProgramId || id == shellArgumentsId) && (message == WM_SETFOCUS || message == WM_KILLFOCUS)) {
+    if (id == sizeId && (message == WM_SETFOCUS || message == WM_KILLFOCUS)) invalidateFontSizeFrame();
+    if ((id == shellNameId || id == shellProgramId || id == shellArgumentsId) && (message == WM_SETFOCUS || message == WM_KILLFOCUS)) {
         RECT bounds; GetWindowRect(control, &bounds);
         MapWindowPoints(nullptr, host.window, reinterpret_cast<POINT*>(&bounds), 2);
         InflateRect(&bounds, px(8), px(6));
@@ -693,12 +709,25 @@ bool settingsRect(int id, float& x, float& y, float& w, float& h) {
     case fontId: trailing(terminal, 0, 0, 288, 240, 30, 0); return true;
     case fontSizeLabelId: label(terminal, 0, 1, 96, false); return true;
     case fontSizeDetailId: label(terminal, 0, 1, 96, true); return true;
-    // The edit sits inside a painted field that extends 8 dip past it on each side.
-    case sizeId: trailing(terminal, 0, 1, 64, 26, 26, 8); return true;
+    case sizeFrameId: trailing(terminal, 0, 1, 96, 32, 32, 0); return true;
+    case sizeId: trailing(terminal, 0, 1, 36, 20, 20, 29); return true;
+    case sizeUpId: case sizeDownId:
+        trailing(terminal, 0, 1, 23, 14, 32, 2);
+        y += id == sizeUpId ? 2 : 16;
+        return true;
     case blinkId: toggle(terminal, 1, 0); return true;
     case activePaneBorderId: toggle(terminal, 1, 1); return true;
     }
     return false;
+}
+RECT fontSizeFrame() {
+    float x = 0, y = 0, w = 0, h = 0;
+    settingsRect(sizeFrameId, x, y, w, h);
+    return { px(x), px(y), px(x) + px(w), px(y) + px(h) };
+}
+void invalidateFontSizeFrame() {
+    RECT frame = fontSizeFrame();
+    InvalidateRect(host.window, &frame, FALSE);
 }
 void setPageControlVisibility(int id, bool visible) {
     HWND child = GetDlgItem(host.window, id);
@@ -717,7 +746,8 @@ void showPage(SettingsPage previousPage) {
         { addShellId, general }, { copyOnSelectId, general }, { confirmCloseId, general }, { themeGridId, appearance },
         { tabSidebarId, general }, { tabLayoutLabelId, general },
         { densityId, appearance }, { densityLabelId, appearance }, { densityDetailId, appearance && detail },
-        { sizeId, terminal }, { blinkId, terminal }, { activePaneBorderId, terminal }, { fontSizeLabelId, terminal }, { fontSizeDetailId, terminal && detail }, { fontId, terminal }, { fontLabelId, terminal }, { fontDetailId, terminal && detail },
+        { sizeId, terminal }, { sizeUpId, terminal }, { sizeDownId, terminal },
+        { blinkId, terminal }, { activePaneBorderId, terminal }, { fontSizeLabelId, terminal }, { fontSizeDetailId, terminal && detail }, { fontId, terminal }, { fontLabelId, terminal }, { fontDetailId, terminal && detail },
     };
     constexpr UINT visibilityFlags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW;
     HDWP batch = BeginDeferWindowPos((int)(sizeof(controls) / sizeof(controls[0])));
@@ -781,6 +811,8 @@ bool createControls(float width, float height) {
         HWND fontSize = place(L"EDIT", size, ES_NUMBER | ES_AUTOHSCROLL | ES_CENTER | WS_TABSTOP, sizeId);
         ok = fontSize && ok;
         if (fontSize) SendMessageW(fontSize, EM_SETLIMITTEXT, 2, 0);
+        ok = place(L"BUTTON", L"Increase font size", BS_OWNERDRAW | WS_TABSTOP, sizeUpId) && ok;
+        ok = place(L"BUTTON", L"Decrease font size", BS_OWNERDRAW | WS_TABSTOP, sizeDownId) && ok;
         ok = place(L"STATIC", L"Font family", SS_NOPREFIX | SS_ENDELLIPSIS, fontLabelId) && ok;
         ok = place(L"STATIC", L"Monospace fonts installed on this PC", SS_NOPREFIX | SS_ENDELLIPSIS, fontDetailId) && ok;
         HWND fonts = place(L"COMBOBOX", L"", CBS_DROPDOWNLIST | CBS_SORT | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_TABSTOP | WS_VSCROLL, fontId);
