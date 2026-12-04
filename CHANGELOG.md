@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.3.2
+
+- Refresh Windows chrome and the Settings font-size numeric stepper with crisp Direct2D chevrons and a neutral chrome palette.
+- Remove colorful focus, selection, and active-element accents across panes, tabs, overlays, notifications, dialogs, and default terminal themes for a calm, native Windows look.
+- Upgrade terminal smooth scrolling to an analytical critically-damped spring that preserves velocity across same-direction ticks, reverses immediately from the visible position, and tightens response for precision touchpad deltas.
+- Use sub-millisecond `QueryPerformanceCounter` timing and `10 ms` active animation ticks in dialogs, quartic ease-out curves for pane layout and Tab Overview transitions, and snappy `95 ms` hover fades across titlebar and chrome controls.
+
 ## 2.3.1
 
 - Keep keyboard and pointer input responsive during continuous terminal output without dropping or reordering PTY bytes.
