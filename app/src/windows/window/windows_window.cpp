@@ -115,9 +115,9 @@ static void setNotificationCursor(NotificationHit hit) {
 }
 static VexUiMetrics uiMetrics = { 32, 6, 0, 5, 200, 6, 14, 22, 13, 8, 14.5 };
 static VexChromePalette chromePalette = {
-    0x16171e, 0x1c1d26, 0x3c3c44, 0x17181f, 0x1e1e28,
-    0x2c2c37, 0x766f99, 0x22232a,
-    0xe3e1eb, 0xaaa9b2, 0xb1a4e3,
+    0x202020, 0x202020, 0x424242, 0x17181f, 0x292929,
+    0x343434, 0x5e5e5e, 0x313131,
+    0xf5f5f5, 0xb8b8b8, 0xc4c4c4,
     true
 };
 
@@ -212,9 +212,12 @@ extern "C" void vex_window_tab_strip(VexTabStripLayout layout) {
 }
 static bool dwmBorderSupported;
 static bool dwmBackdropSupported;
-static ChromeMotion newTabHoverMotion;
-static ChromeMotion shellPickerHoverMotion;
-static ChromeMotion captionHoverMotion[3];
+static ChromeMotion newTabHoverMotion(ChromeMotion::hoverDurationMs);
+static ChromeMotion shellPickerHoverMotion(ChromeMotion::hoverDurationMs);
+static ChromeMotion captionHoverMotion[3] = { ChromeMotion::hoverDurationMs, ChromeMotion::hoverDurationMs, ChromeMotion::hoverDurationMs };
+static ChromeMotion sidebarToggleHoverMotion(ChromeMotion::hoverDurationMs);
+static ChromeMotion overviewHoverMotion(ChromeMotion::hoverDurationMs);
+static ChromeMotion captionSplitHoverMotion[2] = { ChromeMotion::hoverDurationMs, ChromeMotion::hoverDurationMs };
 static bool topChromeAnimationPending;
 static bool selftestEnabled();
 static void suppressNativeNonClientCaption(HWND hwnd) {
@@ -525,28 +528,32 @@ extern "C" int vex_window_schedule_cursor_wake(uint32_t delay_ms) {
 
 static void drawWorkspaceCaptionControls(double timeMs, bool animate) {
     if (!tabs.count) return;
-    const auto pill = [](VexPaneRect button, bool hot) {
-        if (!hot) return;
-        brush->SetColor(rgb(chromePalette.inactive_tab_hover_bg));
+    const auto pill = [](VexPaneRect button, float hover) {
+        if (hover <= 0.004f) return;
+        brush->SetColor(rgb(chromePalette.inactive_tab_hover_bg, hover));
         target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(button.x, button.y, button.x + button.width, button.y + button.height), 6, 6), brush);
     };
     const float y = 22;
     if (!tabs.horizontal) {
         const float x = tabs.toggle.x + tabs.toggle.width / 2;
         const bool pressed = hoveredSidebarToggle && pressedWorkspaceButton == WorkspaceButton::sidebar;
-        pill(tabs.toggle, hoveredSidebarToggle);
-        brush->SetColor(rgb(hoveredSidebarToggle ? chromePalette.text_primary : chromePalette.text_muted, pressed ? 0.68f : 1.0f));
+        const float toggleHover = sidebarToggleHoverMotion.update(hoveredSidebarToggle ? 1.0f : 0.0f, timeMs, animate);
+        topChromeAnimationPending |= sidebarToggleHoverMotion.pending(timeMs);
+        pill(tabs.toggle, toggleHover);
+        brush->SetColor(rgb(toggleHover > 0.5f ? chromePalette.text_primary : chromePalette.text_muted, pressed ? 0.68f : 0.78f + 0.22f * toggleHover));
         const float expanded = sidebarGlyphMotion.update(tabs.sidebar_width > 0 ? 1.0f : 0.0f, timeMs, animate && animateSidebarGlyph);
         animateSidebarGlyph = sidebarGlyphMotion.pending(timeMs);
         topChromeAnimationPending |= animateSidebarGlyph;
         target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x - 7, y - 5, x + 7, y + 5), 2, 2), brush, 1.2f);
-        brush->SetColor(rgb(hoveredSidebarToggle ? chromePalette.text_primary : chromePalette.text_muted, 0.42f + expanded * 0.58f));
+        brush->SetColor(rgb(toggleHover > 0.5f ? chromePalette.text_primary : chromePalette.text_muted, 0.42f + expanded * 0.58f));
         target->DrawLine(D2D1::Point2F(x - 4 + expanded * 2, y - 4.5f), D2D1::Point2F(x - 4 + expanded * 2, y + 4.5f), brush, 1.2f);
         offerWindowChromeShortcut(tabs.sidebar_width > 0 ? L"Hide sidebar   Ctrl + Shift + B" : L"Show sidebar   Ctrl + Shift + B", tabs.toggle);
         const auto overview = overviewButton();
         if (overview.width > 0) {
-            pill(overview, hoveredOverview);
-            brush->SetColor(rgb(hoveredOverview ? chromePalette.text_primary : chromePalette.text_muted));
+            const float ovHover = overviewHoverMotion.update(hoveredOverview ? 1.0f : 0.0f, timeMs, animate);
+            topChromeAnimationPending |= overviewHoverMotion.pending(timeMs);
+            pill(overview, ovHover);
+            brush->SetColor(rgb(ovHover > 0.5f ? chromePalette.text_primary : chromePalette.text_muted, 0.78f + 0.22f * ovHover));
             const float cx = overview.x + overview.width / 2;
             target->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, y), 7, 4), brush, 1.2f);
             target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, y), 1.7f, 1.7f), brush);
@@ -556,8 +563,10 @@ static void drawWorkspaceCaptionControls(double timeMs, bool animate) {
     if (tabs.single_pane && tabs.sidebar_width == 0) for (unsigned i = 0; i < 2; ++i) {
         const auto button = splitButton(i);
         const bool hot = hoveredCaptionSplit == (int)i;
-        pill(button, hot);
-        brush->SetColor(rgb(hot ? chromePalette.text_primary : chromePalette.text_muted));
+        const float splitHover = captionSplitHoverMotion[i].update(hot ? 1.0f : 0.0f, timeMs, animate);
+        topChromeAnimationPending |= captionSplitHoverMotion[i].pending(timeMs);
+        pill(button, splitHover);
+        brush->SetColor(rgb(splitHover > 0.5f ? chromePalette.text_primary : chromePalette.text_muted, 0.78f + 0.22f * splitHover));
         const float cx = button.x + button.width / 2;
         target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - 7, y - 5, cx + 7, y + 5), 1.5f, 1.5f), brush, 1.2f);
         if (i == 0) target->DrawLine(D2D1::Point2F(cx, y - 4.5f), D2D1::Point2F(cx, y + 4.5f), brush, 1.2f);
@@ -728,7 +737,7 @@ static void renderScene(double timeMs) {
             brush->SetColor(rgb(chromePalette.pane_bg));
             target->FillRectangle(sidebar, brush);
             if (!compact) {
-                brush->SetColor(rgb(chromePalette.is_dark ? 0x000000 : chromePalette.accent, chromePalette.is_dark ? 0.10f : 0.035f));
+                brush->SetColor(rgb(0x000000, chromePalette.is_dark ? 0.10f : 0.03f));
                 target->FillRectangle(sidebar, brush);
             }
             brush->SetColor(rgb(chromePalette.border, compact ? 0.42f : (chromePalette.is_dark ? 0.5f : 0.6f)));

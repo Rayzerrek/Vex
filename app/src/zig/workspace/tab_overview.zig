@@ -99,7 +99,7 @@ pub fn revealBounds(card_bounds: PaneRect, progress: f32) PaneRect {
 }
 
 pub fn interpolate(from: PaneRect, to: PaneRect, progress: f32) PaneRect {
-    const t = 1 - std.math.pow(f32, 1 - std.math.clamp(progress, 0, 1), 3);
+    const t = 1 - std.math.pow(f32, 1 - std.math.clamp(progress, 0, 1), 4);
     return .{ .x = from.x + (to.x - from.x) * t, .y = from.y + (to.y - from.y) * t, .width = from.width + (to.width - from.width) * t, .height = from.height + (to.height - from.height) * t };
 }
 

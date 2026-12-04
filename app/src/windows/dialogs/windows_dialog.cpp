@@ -14,6 +14,15 @@
 
 namespace vex::dialog {
 DialogHost host;
+double dialogNowMs() {
+    static LARGE_INTEGER frequency = {};
+    if (!frequency.QuadPart) QueryPerformanceFrequency(&frequency);
+    LARGE_INTEGER now = {};
+    QueryPerformanceCounter(&now);
+    return frequency.QuadPart > 0
+        ? 1000.0 * static_cast<double>(now.QuadPart) / static_cast<double>(frequency.QuadPart)
+        : static_cast<double>(GetTickCount64());
+}
 bool decodeText(VexDialogText text, wchar_t* output, int capacity) {
     if ((!text.bytes && text.length) || text.length > 4096) return false;
     if (!text.length) { output[0] = 0; return true; }
@@ -86,8 +95,8 @@ void finish(uint32_t event, uint32_t value = 0) {
     if (event == 0 && host.model.kind != 8 && host.layered && vex_window_animations_enabled()) {
         host.pendingEvent = event; host.pendingValue = value;
         host.phase = DialogHost::Phase::closing;
-        host.motion.start(0, GetTickCount64(), true);
-        if (SetTimer(host.window, 7, 16, nullptr)) return;
+        host.motion.start(0, dialogNowMs(), true);
+        if (SetTimer(host.window, 7, 10, nullptr)) return;
     }
     // Timer failure and reduced motion must have the same completion semantics.
     host.phase = DialogHost::Phase::active;
@@ -479,7 +488,7 @@ INT_PTR CALLBACK dialogProcedure(HWND window, UINT message, WPARAM wparam, LPARA
     }
     case WM_TIMER:
         if (wparam == 8) {
-            const auto now = GetTickCount64();
+            const double now = dialogNowMs();
             host.cursorBlinkMotion.update(host.draft.cursor_blink ? 1.0f : 0.0f, now, vex_window_animations_enabled());
             host.copyOnSelectMotion.update(host.draft.copy_on_select ? 1.0f : 0.0f, now, vex_window_animations_enabled());
             host.confirmCloseMotion.update(host.draft.confirm_close ? 1.0f : 0.0f, now, vex_window_animations_enabled());
@@ -493,7 +502,7 @@ INT_PTR CALLBACK dialogProcedure(HWND window, UINT message, WPARAM wparam, LPARA
             return TRUE;
         }
         if (wparam == 7 && host.layered) {
-            const auto now = GetTickCount64();
+            const double now = dialogNowMs();
             const bool done = !host.motion.pending(now) || !vex_window_animations_enabled();
             if (done) KillTimer(window, 7);
             if (done && host.phase == DialogHost::Phase::closing) {
@@ -817,13 +826,14 @@ extern "C" int vex_dialog_open(VexDialogRequest request) {
     }
     host.model = next;
     host.draft = request.settings;
+    const double openNow = dialogNowMs();
     host.cursorBlinkMotion = {};
-    host.cursorBlinkMotion.update(host.draft.cursor_blink ? 1.0f : 0.0f, GetTickCount64(), false);
-    host.copyOnSelectMotion.update(host.draft.copy_on_select ? 1.0f : 0.0f, GetTickCount64(), false);
+    host.cursorBlinkMotion.update(host.draft.cursor_blink ? 1.0f : 0.0f, openNow, false);
+    host.copyOnSelectMotion.update(host.draft.copy_on_select ? 1.0f : 0.0f, openNow, false);
     host.confirmCloseMotion = {};
-    host.confirmCloseMotion.update(host.draft.confirm_close ? 1.0f : 0.0f, GetTickCount64(), false);
+    host.confirmCloseMotion.update(host.draft.confirm_close ? 1.0f : 0.0f, openNow, false);
     host.activePaneBorderMotion = {};
-    host.activePaneBorderMotion.update(host.draft.active_pane_border ? 1.0f : 0.0f, GetTickCount64(), false);
+    host.activePaneBorderMotion.update(host.draft.active_pane_border ? 1.0f : 0.0f, openNow, false);
     host.page = SettingsPage::general;
     host.fontSizeInvalid = false;
     host.layoutReady = false;
@@ -848,8 +858,8 @@ extern "C" int vex_dialog_open(VexDialogRequest request) {
             // Keep the compositor path stable at full opacity; toggling it repaints child HWNDs.
             host.layered = true;
             host.motion = {};
-            host.motion.start(1, GetTickCount64(), false);
-            if (!SetTimer(result, 7, 16, nullptr)) SetLayeredWindowAttributes(result, 0, 255, LWA_ALPHA);
+            host.motion.start(1, dialogNowMs(), false);
+            if (!SetTimer(result, 7, 10, nullptr)) SetLayeredWindowAttributes(result, 0, 255, LWA_ALPHA);
         } else SetWindowLongPtrW(result, GWL_EXSTYLE, style);
     }
     if (request.kind != 8) EnableWindow(host.owner, FALSE);

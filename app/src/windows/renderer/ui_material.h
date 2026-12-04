@@ -18,7 +18,7 @@ inline uint32_t materialMix(uint32_t a, uint32_t b, float amount) {
 inline void fillUiMaterial(UiRenderer& target, UiBrush& brush, D2D1_ROUNDED_RECT bounds,
     VexChromePalette palette, uint32_t base, float alpha = 1.0f) {
     const uint32_t top = materialMix(base, 0xffffff, palette.is_dark ? 0.045f : 0.42f);
-    const uint32_t bottom = materialMix(base, palette.accent, palette.is_dark ? 0.018f : 0.012f);
+    const uint32_t bottom = materialMix(base, palette.is_dark ? 0x000000 : palette.border, palette.is_dark ? 0.04f : 0.06f);
     target.FillRoundedGradient(bounds, rgb(top, alpha), rgb(bottom, alpha));
     brush.SetColor(rgb(materialMix(palette.border, 0xffffff, palette.is_dark ? 0.10f : 0.32f), alpha * 0.78f));
     target.DrawRoundedRectangle(bounds, &brush, 1);

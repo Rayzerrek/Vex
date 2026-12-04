@@ -19,7 +19,11 @@ COLORREF blend(COLORREF a, COLORREF b, float amount) {
 COLORREF surfaceColor() { return color(host.model.palette.window_bg); }
 COLORREF cardColor() { return blend(surfaceColor(), RGB(255, 255, 255), host.model.palette.is_dark ? 0.035f : 0.65f); }
 COLORREF fieldColor() { return blend(cardColor(), RGB(255, 255, 255), host.model.palette.is_dark ? 0.045f : 1.0f); }
-COLORREF selectionColor() { return blend(surfaceColor(), color(host.model.palette.accent), host.model.palette.is_dark ? 0.44f : 0.20f); }
+COLORREF hoverColor() { return blend(surfaceColor(), color(host.model.palette.text_primary), host.model.palette.is_dark ? 0.085f : 0.065f); }
+COLORREF selectionColor() { return blend(surfaceColor(), color(host.model.palette.text_primary), host.model.palette.is_dark ? 0.145f : 0.11f); }
+COLORREF pressedColor() { return blend(surfaceColor(), color(host.model.palette.text_primary), host.model.palette.is_dark ? 0.22f : 0.17f); }
+COLORREF focusBorderColor() { return blend(surfaceColor(), color(host.model.palette.text_primary), host.model.palette.is_dark ? 0.42f : 0.38f); }
+COLORREF pickerFocusBorderColor() { return blend(color(host.model.palette.border), color(host.model.palette.text_primary), 0.18f); }
 int listRowHeight() { return host.model.kind == 9 ? 64 : host.model.kind == 2 ? 32 : 58; }
 float themeGridWidth() { return fminf(preferredThemeGridWidth, host.width - 32); }
 int themeRowHeight() {
@@ -91,7 +95,7 @@ void drawThemeCard(const DRAWITEMSTRUCT& draw, const DialogItem& item, bool sele
     ++host.themeCardPaintCount;
     const COLORREF ink = color(host.model.palette.text_primary);
     RECT card = draw.rcItem; InflateRect(&card, -px(5), -px(5));
-    const COLORREF border = color(selected ? host.model.palette.accent : host.model.palette.border);
+    const COLORREF border = selected ? focusBorderColor() : color(host.model.palette.border);
     roundedFill(draw.hDC, card, selected ? border : surfaceColor(), border, px(22));
     RECT inner = card; InflateRect(&inner, -px(2), -px(2));
     roundedFill(draw.hDC, inner, surfaceColor(), surfaceColor(), px(19));
@@ -136,7 +140,7 @@ void drawThemeCard(const DRAWITEMSTRUCT& draw, const DialogItem& item, bool sele
     DrawTextW(draw.hDC, item.detail, -1, &detail, DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
     if (selected) {
         RECT check = name; check.left = inner.right - px(24); check.right = inner.right - px(6);
-        drawSymbol(draw.hDC, L"\xE73E", check, color(host.model.palette.accent));
+        drawSymbol(draw.hDC, L"\xE73E", check, color(host.model.palette.text_primary));
     }
 }
 HBITMAP themeCardImage(const DRAWITEMSTRUCT& draw, const DialogItem& item, bool selected) {
@@ -224,7 +228,7 @@ void drawListItem(const DRAWITEMSTRUCT& draw) {
     if (host.model.kind == 9) {
         FillRect(draw.hDC, &draw.rcItem, host.background);
         RECT row = draw.rcItem; InflateRect(&row, -px(4), 0);
-        if (selected && GetFocus() == draw.hwndItem) roundedFill(draw.hDC, row, fieldColor(), color(host.model.palette.accent), px(10));
+        if (selected && GetFocus() == draw.hwndItem) roundedFill(draw.hDC, row, fieldColor(), focusBorderColor(), px(10));
         RECT icon = { row.left + px(8), row.top + px(15), row.left + px(40), row.top + px(47) };
         drawProgramIcon(draw.hDC, item.icon, icon);
         RECT name = { row.left + px(54), row.top + px(10), row.right - px(12), row.top + px(31) };
@@ -265,23 +269,21 @@ void drawListItem(const DRAWITEMSTRUCT& draw) {
     row.right -= px(3);
     const bool commands = host.model.kind == 2;
     const bool shells = host.model.kind == 5;
-    const bool dark = host.model.palette.is_dark;
-    const COLORREF fill = selected
-        ? (commands || shells ? blend(surfaceColor(), color(host.model.palette.text_primary), dark ? 0.12f : 0.08f) : selectionColor())
-        : surfaceColor();
+    const COLORREF fill = selected ? selectionColor() : surfaceColor();
     if (selected) roundedFill(draw.hDC, row, fill, fill, px(4));
     RECT text = row; text.left += px(12); text.right -= px(12);
     if (commands) {
         if (item.detail[0]) {
             RECT shortcut = text;
             DrawTextW(draw.hDC, item.detail, -1, &shortcut, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-            const int shortcutWidth = shortcut.right - shortcut.left;
-            shortcut = text;
-            shortcut.left = shortcut.right - shortcutWidth;
-            if (shortcut.left > text.left + px(110)) {
+            const int shortcutWidth = (shortcut.right - shortcut.left) + px(12);
+            const int midY = (row.top + row.bottom) / 2;
+            RECT cap = { text.right - shortcutWidth, midY - px(10), text.right, midY + px(10) };
+            if (cap.left > text.left + px(110)) {
+                roundedFill(draw.hDC, cap, fieldColor(), color(host.model.palette.border), px(8));
                 SetTextColor(draw.hDC, color(host.model.palette.text_muted));
-                DrawTextW(draw.hDC, item.detail, -1, &shortcut, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-                text.right = shortcut.left - px(12);
+                DrawTextW(draw.hDC, item.detail, -1, &cap, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                text.right = cap.left - px(12);
             }
         }
         const wchar_t* colon = wcsstr(item.label, L": ");
@@ -309,42 +311,24 @@ void drawListItem(const DRAWITEMSTRUCT& draw) {
             DrawTextW(draw.hDC, item.label, -1, &text, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
         }
     } else if (shells) {
-        COLORREF brand = color(host.model.palette.accent);
         const wchar_t* envDesc = item.detail;
         switch (item.value) {
-        case 1:
-            brand = dark ? RGB(148, 163, 184) : RGB(100, 116, 139);
-            envDesc = L"Windows Command Processor";
-            break;
-        case 2:
-            brand = dark ? RGB(59, 130, 246) : RGB(37, 99, 235);
-            envDesc = L"Windows PowerShell 5.1";
-            break;
-        case 3:
-            brand = dark ? RGB(56, 189, 248) : RGB(14, 142, 208);
-            envDesc = L"PowerShell Core · Cross-platform";
-            break;
-        case 4:
-            brand = dark ? RGB(52, 211, 153) : RGB(16, 163, 108);
-            envDesc = L"Structured data shell";
-            break;
-        case 5:
-            brand = dark ? RGB(249, 115, 82) : RGB(218, 78, 46);
-            envDesc = L"MINGW64 Bourne Again Shell";
-            break;
-        case 7:
-            brand = dark ? RGB(251, 146, 60) : RGB(217, 107, 27);
-            envDesc = L"Windows Subsystem for Linux";
-            break;
+        case 1: envDesc = L"Windows Command Processor"; break;
+        case 2: envDesc = L"Windows PowerShell 5.1"; break;
+        case 3: envDesc = L"PowerShell Core · Cross-platform"; break;
+        case 4: envDesc = L"Structured data shell"; break;
+        case 5: envDesc = L"MINGW64 Bourne Again Shell"; break;
+        case 7: envDesc = L"Windows Subsystem for Linux"; break;
         }
         RECT icon = { row.left + px(11), row.top + px(8), row.left + px(47), row.bottom - px(8) };
-        COLORREF tileFill = blend(fill, brand, dark ? 0.20f : 0.14f);
-        COLORREF tileStroke = blend(fill, brand, dark ? 0.46f : 0.32f);
+        COLORREF tileFill = selected ? hoverColor() : fieldColor();
+        COLORREF tileStroke = color(host.model.palette.border);
+        COLORREF glyphInk = color(selected ? host.model.palette.text_primary : host.model.palette.text_muted);
         roundedFill(draw.hDC, icon, tileFill, tileStroke, px(12));
         {
             Gdiplus::Graphics g(draw.hDC);
             g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-            Gdiplus::Color gc(255, GetRValue(brand), GetGValue(brand), GetBValue(brand));
+            Gdiplus::Color gc(255, GetRValue(glyphInk), GetGValue(glyphInk), GetBValue(glyphInk));
             Gdiplus::Pen pen(gc, host.scale * 1.85f);
             pen.SetStartCap(Gdiplus::LineCapRound);
             pen.SetEndCap(Gdiplus::LineCapRound);
@@ -390,7 +374,7 @@ void drawListItem(const DRAWITEMSTRUCT& draw) {
                 g.DrawLines(&pen, chev, 3);
                 g.DrawLine(&pen, cx + 1.5f * s, cy + 5.2f * s, cx + 7.2f * s, cy + 5.2f * s);
                 if (item.value == 3) {
-                    // PowerShell 7 core accent spark dot
+                    // PowerShell 7 core spark dot
                     Gdiplus::SolidBrush sparkBrush(gc);
                     g.FillEllipse(&sparkBrush, cx + 4.2f * s, cy - 6.8f * s, 3.8f * s, 3.8f * s);
                 }
@@ -403,12 +387,8 @@ void drawListItem(const DRAWITEMSTRUCT& draw) {
         const int midY = (row.top + row.bottom) / 2;
         RECT cmdPill = { row.right - px(10) - cmdWidth, midY - px(11), row.right - px(10), midY + px(11) };
         if (cmdPill.left > row.left + px(170)) {
-            COLORREF pillFill = selected
-                ? blend(fill, color(host.model.palette.accent), dark ? 0.22f : 0.14f)
-                : blend(fill, color(host.model.palette.pane_bg), 0.75f);
-            COLORREF pillStroke = selected
-                ? blend(fill, color(host.model.palette.accent), dark ? 0.48f : 0.30f)
-                : blend(fill, color(host.model.palette.border), 0.70f);
+            COLORREF pillFill = selected ? hoverColor() : fieldColor();
+            COLORREF pillStroke = color(host.model.palette.border);
             roundedFill(draw.hDC, cmdPill, pillFill, pillStroke, px(8));
             SetTextColor(draw.hDC, color(selected ? host.model.palette.text_primary : host.model.palette.text_muted));
             DrawTextW(draw.hDC, item.detail, -1, &cmdPill, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -425,10 +405,10 @@ void drawListItem(const DRAWITEMSTRUCT& draw) {
             DrawTextW(draw.hDC, item.label, -1, &nameCalc, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
             RECT defPill = { nameCalc.right + px(8), row.top + px(8), nameCalc.right + px(64), row.top + px(25) };
             if (defPill.right <= text.right) {
-                COLORREF defFill = blend(fill, color(host.model.palette.accent), dark ? 0.24f : 0.15f);
-                COLORREF defStroke = blend(fill, color(host.model.palette.accent), dark ? 0.52f : 0.35f);
+                COLORREF defFill = hoverColor();
+                COLORREF defStroke = color(host.model.palette.border);
                 roundedFill(draw.hDC, defPill, defFill, defStroke, px(6));
-                SetTextColor(draw.hDC, color(host.model.palette.accent));
+                SetTextColor(draw.hDC, color(host.model.palette.text_primary));
                 DrawTextW(draw.hDC, L"default", -1, &defPill, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             }
         }
@@ -442,11 +422,6 @@ void drawListItem(const DRAWITEMSTRUCT& draw) {
         DrawTextW(draw.hDC, item.label, -1, &text, DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
         text.top += px(21); SetTextColor(draw.hDC, color(host.model.palette.text_muted));
         DrawTextW(draw.hDC, item.detail, -1, &text, DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-    }
-    if ((commands || shells || GetFocus() == draw.hwndItem) && selected) {
-        const int inset = commands ? 7 : 10;
-        RECT mark = row; mark.left += px(3); mark.right = mark.left + px(3); mark.top += px(inset); mark.bottom -= px(inset);
-        roundedFill(draw.hDC, mark, color(host.model.palette.accent), color(host.model.palette.accent), px(3));
     }
 }
 static RendererComPtr<ID2D1Factory> stepFactory;
@@ -549,11 +524,13 @@ void drawDialogButton(const DRAWITEMSTRUCT& draw) {
     // Rows and secondary actions sit on a card, so their corners must match the card rather than the window.
     const bool secondary = id == addShellId;
     FillRect(draw.hDC, &draw.rcItem, toggle || secondary ? host.field : host.background);
-    COLORREF surface = checked || pressed ? fieldColor() : surfaceColor();
+    COLORREF surface = surfaceColor();
+    if (navigation) surface = checked ? selectionColor() : pressed ? hoverColor() : surfaceColor();
+    else if (checked || pressed) surface = pressed ? pressedColor() : selectionColor();
     if (toggle) surface = pressed ? blend(cardColor(), color(host.model.palette.text_primary), 0.05f) : cardColor();
-    if (secondary) surface = pressed ? selectionColor() : fieldColor();
+    if (secondary) surface = pressed ? pressedColor() : fieldColor();
     COLORREF border = navigation && checked ? color(host.model.palette.border) : surface;
-    if (GetFocus() == draw.hwndItem) border = color(host.model.palette.accent);
+    if (GetFocus() == draw.hwndItem) border = focusBorderColor();
     const bool primary = id == IDOK;
     const bool closing = destructiveDialog();
     if (primary) {
@@ -561,7 +538,7 @@ void drawDialogButton(const DRAWITEMSTRUCT& draw) {
         if (pressed) surface = blend(surface, color(host.model.palette.text_primary), 0.16f);
         border = GetFocus() == draw.hwndItem ? color(host.model.palette.text_primary) : surface;
     }
-    if (closing && !primary) border = GetFocus() == draw.hwndItem ? color(host.model.palette.accent) : color(host.model.palette.border);
+    if (closing && !primary) border = GetFocus() == draw.hwndItem ? focusBorderColor() : color(host.model.palette.border);
     // An idle row is the card itself; only press and keyboard focus draw a shape.
     if (!toggle || pressed || GetFocus() == draw.hwndItem) roundedFill(draw.hDC, bounds, surface, border, px(navigation ? 12 : 10));
     if (id == closeId) {
@@ -577,30 +554,32 @@ void drawDialogButton(const DRAWITEMSTRUCT& draw) {
         return;
     }
     SetBkMode(draw.hDC, TRANSPARENT); SelectObject(draw.hDC, host.font);
-    SetTextColor(draw.hDC, primary && closing ? RGB(255, 255, 255) : color(checked && navigation ? host.model.palette.accent : host.model.palette.text_primary));
+    SetTextColor(draw.hDC, primary && closing ? RGB(255, 255, 255) : color(host.model.palette.text_primary));
     wchar_t label[96]; GetWindowTextW(draw.hwndItem, label, 96);
     if (navigation) {
         const wchar_t* icons[] = { L"\xE713", L"\xE790", L"\xE756", L"\xE946" };
         RECT icon = bounds; icon.bottom = icon.top + px(host.height < 430 ? 24 : 34);
-        drawSymbol(draw.hDC, icons[id - firstPageId], icon, color(checked ? host.model.palette.accent : host.model.palette.text_muted));
+        drawSymbol(draw.hDC, icons[id - firstPageId], icon, color(checked ? host.model.palette.text_primary : host.model.palette.text_muted));
         bounds.top = icon.bottom;
-        SetTextColor(draw.hDC, color(checked ? host.model.palette.accent : host.model.palette.text_muted));
+        SetTextColor(draw.hDC, color(checked ? host.model.palette.text_primary : host.model.palette.text_muted));
     }
     if (toggle) {
-        const auto now = GetTickCount64();
+        const double now = dialogNowMs();
         auto& motion = id == blinkId ? host.cursorBlinkMotion : id == confirmCloseId ? host.confirmCloseMotion : id == activePaneBorderId ? host.activePaneBorderMotion : host.copyOnSelectMotion;
         float position = motion.update(checked ? 1.0f : 0.0f, now, vex_window_animations_enabled());
-        if (motion.pending(now) && !SetTimer(host.window, 8, 16, nullptr))
+        if (motion.pending(now) && !SetTimer(host.window, 8, 10, nullptr))
             position = motion.update(checked ? 1.0f : 0.0f, now, false);
         RECT toggle = bounds;
         toggle.right -= px(12); toggle.left = toggle.right - px(36);
         toggle.top = (bounds.top + bounds.bottom - px(20)) / 2; toggle.bottom = toggle.top + px(20);
-        const COLORREF track = blend(fieldColor(), color(host.model.palette.accent), position);
-        const COLORREF stroke = blend(color(host.model.palette.border), color(host.model.palette.accent), position);
+        const COLORREF inkColor = color(host.model.palette.text_primary);
+        const COLORREF onTrack = blend(fieldColor(), inkColor, host.model.palette.is_dark ? 0.72f : 0.78f);
+        const COLORREF track = blend(fieldColor(), onTrack, position);
+        const COLORREF stroke = blend(color(host.model.palette.border), onTrack, position);
         roundedFill(draw.hDC, toggle, track, stroke, px(20));
         Gdiplus::Graphics graphics(draw.hDC);
         graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-        const COLORREF thumb = blend(color(host.model.palette.text_muted), host.model.palette.is_dark ? RGB(32, 32, 32) : RGB(255, 255, 255), position);
+        const COLORREF thumb = blend(color(host.model.palette.text_muted), surfaceColor(), position);
         Gdiplus::SolidBrush ink(Gdiplus::Color(255, GetRValue(thumb), GetGValue(thumb), GetBValue(thumb)));
         graphics.FillEllipse(&ink, toggle.left + host.scale * (3.0f + 16.0f * position), toggle.top + host.scale * 3.0f, host.scale * 14.0f, host.scale * 14.0f);
         bounds.right = toggle.left - px(16);
@@ -682,7 +661,7 @@ void paintDialogSurface(HDC dc) {
             HWND edit = GetDlgItem(host.window, sizeId);
             const RECT field = fontSizeFrame();
             const COLORREF warning = host.model.palette.is_dark ? RGB(229, 164, 124) : RGB(155, 75, 40);
-            roundedFill(dc, field, fieldColor(), host.fontSizeInvalid ? warning : color(GetFocus() == edit ? host.model.palette.accent : host.model.palette.border), px(10));
+            roundedFill(dc, field, fieldColor(), host.fontSizeInvalid ? warning : (GetFocus() == edit ? focusBorderColor() : color(host.model.palette.border)), px(10));
             RECT mark = { field.left + px(8), field.top, field.left + px(30), field.bottom };
             SelectObject(dc, host.font); SetBkMode(dc, TRANSPARENT);
             SetTextColor(dc, color(host.model.palette.text_muted));
@@ -705,12 +684,12 @@ void paintDialogSurface(HDC dc) {
             RECT field; GetWindowRect(GetDlgItem(host.window, id), &field);
             MapWindowPoints(nullptr, host.window, reinterpret_cast<POINT*>(&field), 2);
             InflateRect(&field, px(8), px(5));
-            roundedFill(dc, field, fieldColor(), color(GetFocus() == GetDlgItem(host.window, id) ? host.model.palette.accent : host.model.palette.border), px(12));
+            roundedFill(dc, field, fieldColor(), GetFocus() == GetDlgItem(host.window, id) ? focusBorderColor() : color(host.model.palette.border), px(12));
         }
     }
     if (host.model.kind == 2) {
         RECT search = { px(12), px(12), bounds.right - px(12), px(52) };
-        const COLORREF searchBorder = blend(fieldColor(), color(host.model.palette.accent), host.model.palette.is_dark ? 0.46f : 0.34f);
+        const COLORREF searchBorder = pickerFocusBorderColor();
         roundedFill(dc, search, fieldColor(), searchBorder, px(6));
         {
             Gdiplus::Graphics graphics(dc);
@@ -735,14 +714,12 @@ void paintDialogSurface(HDC dc) {
     }
     if (host.model.kind == 5) {
         RECT icon = { px(18), px(14), px(54), px(50) };
-        COLORREF accent = color(host.model.palette.accent);
-        COLORREF tint = blend(surfaceColor(), accent, host.model.palette.is_dark ? 0.20f : 0.12f);
-        COLORREF border = blend(surfaceColor(), accent, host.model.palette.is_dark ? 0.45f : 0.28f);
-        roundedFill(dc, icon, tint, border, px(12));
+        COLORREF glyphInk = color(host.model.palette.text_primary);
+        roundedFill(dc, icon, fieldColor(), color(host.model.palette.border), px(12));
         {
             Gdiplus::Graphics g(dc);
             g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-            Gdiplus::Pen pen(Gdiplus::Color(255, GetRValue(accent), GetGValue(accent), GetBValue(accent)), host.scale * 1.85f);
+            Gdiplus::Pen pen(Gdiplus::Color(255, GetRValue(glyphInk), GetGValue(glyphInk), GetBValue(glyphInk)), host.scale * 1.85f);
             pen.SetStartCap(Gdiplus::LineCapRound);
             pen.SetEndCap(Gdiplus::LineCapRound);
             pen.SetLineJoin(Gdiplus::LineJoinRound);

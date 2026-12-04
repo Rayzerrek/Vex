@@ -47,7 +47,7 @@ private:
     } title, message, action;
     NotificationGeometry geometry;
     NotificationReveal visibility;
-    ChromeMotion closeHover, actionHover;
+    ChromeMotion closeHover{ChromeMotion::hoverDurationMs}, actionHover{ChromeMotion::hoverDurationMs};
     NotificationTone tone = NotificationTone::info;
     NotificationHit hovered = NotificationHit::none;
     NotificationHit pointerHit(bool interactive) const;

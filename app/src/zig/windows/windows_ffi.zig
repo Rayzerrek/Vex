@@ -1417,8 +1417,6 @@ fn drawTerminalCells(frame: *const terminal.TerminalFrame, hovered_link: ?Hovere
             if (cell.selected) {
                 cell_style.background = theme.selection_background;
                 cell_style.foreground = if (theme.is_dark) 0xffffff else 0x111318;
-            } else if (in_link) {
-                cell_style.foreground = theme.accent;
             } else if (!cell_style.invisible and !isBlockGraphic(text)) {
                 if (cell_style.foreground != cached_fg or cell_style.background != cached_bg) {
                     cached_fg = cell_style.foreground;

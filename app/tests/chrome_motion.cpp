@@ -127,6 +127,28 @@ constexpr bool pixelScrollRetargetsClampsAndStops() {
     scroll.range(0, 500);
     return scroll.sample(500) == 0 && !scroll.pending(500);
 }
+constexpr bool chromeMotionHoverSettlesQuicklyWithoutOvershoot() {
+    ChromeMotion motion(ChromeMotion::hoverDurationMs);
+    if (motion.update(0, 0, false) != 0 || motion.pending(0)) return false;
+    motion.update(1, 10, true);
+    if (!motion.pending(50)) return false;
+    const float mid = motion.sample(50);
+    if (mid <= 0 || mid >= 1) return false;
+    return motion.sample(10 + ChromeMotion::hoverDurationMs) == 1 && !motion.pending(10 + ChromeMotion::hoverDurationMs);
+}
+constexpr bool pixelScrollWheelQueuesSameDirectionAndReversesFromVisible() {
+    PixelScroll scroll;
+    scroll.range(600, 0);
+    scroll.wheel(100, 0, true);
+    if (scroll.destination != 100) return false;
+    const float mid = scroll.sample(50);
+    scroll.wheel(100, 50, true);
+    if (scroll.destination != 200 || scroll.sample(50) != mid) return false;
+    const float rev = scroll.sample(80);
+    scroll.wheel(-40, 80, true);
+    if (scroll.sample(80) != rev) return false;
+    return scroll.destination == rev - 40 && scroll.sample(180) == rev - 40 && !scroll.pending(180);
+}
 constexpr bool tooltipDelaysOnceThenSettlesWithoutWakes() {
     ChromeTooltip tooltip;
     tooltip.update(1, 100);
@@ -161,5 +183,7 @@ static_assert(dialogMotionRetargetsAndSettles());
 static_assert(overlayScrollbarGeometryAndDrag());
 static_assert(overlayScrollbarActivityAndReducedMotion());
 static_assert(chromeMotionSettlesWithoutOvershoot());
+static_assert(chromeMotionHoverSettlesQuicklyWithoutOvershoot());
 static_assert(chromeMotionRetargetsContinuously());
 static_assert(chromeMotionReducedMotionSnapsAndStops());
+static_assert(pixelScrollWheelQueuesSameDirectionAndReversesFromVisible());

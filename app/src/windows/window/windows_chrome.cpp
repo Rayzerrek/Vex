@@ -66,8 +66,22 @@ bool hoveredTabClose;
 double chromeTimeMs;
 bool chromeMotionEnabled, chromeMotionPending, chromeEffectsPending;
 bool activePaneBorderEnabled = true;
-ChromeMotion tabHoverMotion[8], tabCloseHoverMotion[8], tabEditMotion[8];
-struct PaneChromeMotion { uint32_t id = 0; ChromeMotion action[4], focus; };
+ChromeMotion tabHoverMotion[8] = {
+    ChromeMotion::hoverDurationMs, ChromeMotion::hoverDurationMs, ChromeMotion::hoverDurationMs, ChromeMotion::hoverDurationMs,
+    ChromeMotion::hoverDurationMs, ChromeMotion::hoverDurationMs, ChromeMotion::hoverDurationMs, ChromeMotion::hoverDurationMs,
+};
+ChromeMotion tabCloseHoverMotion[8] = {
+    ChromeMotion::hoverDurationMs, ChromeMotion::hoverDurationMs, ChromeMotion::hoverDurationMs, ChromeMotion::hoverDurationMs,
+    ChromeMotion::hoverDurationMs, ChromeMotion::hoverDurationMs, ChromeMotion::hoverDurationMs, ChromeMotion::hoverDurationMs,
+};
+struct PaneChromeMotion {
+    uint32_t id = 0;
+    ChromeMotion action[4] = {
+        ChromeMotion::hoverDurationMs, ChromeMotion::hoverDurationMs,
+        ChromeMotion::hoverDurationMs, ChromeMotion::hoverDurationMs,
+    };
+    ChromeMotion focus;
+};
 PaneChromeMotion paneChromeMotion[64];
 ChromeMotion splitPreviewAlphaMotion;
 bool splitPreviewSeenLastFrame, splitPreviewSeenThisFrame;
@@ -360,9 +374,7 @@ static void drawAppIcon(VexAppIcon icon, float x, float y, float sizeDip) {
 static uint64_t drawAppIconTile(VexAppIcon icon, float x, float y) {
     constexpr float glyphSize = 12.0f;
     if (uiMetrics.pane_gap != 0) {
-        const uint32_t rawInk = icon.kind ? icon.color_rgb : chromePalette.text_muted;
-        const uint32_t ink = contrastingIconColor(rawInk, chromePalette.pane_header_bg);
-        const uint32_t tileBg = blendRgb(chromePalette.pane_header_bg, ink, chromePalette.is_dark ? 0.12f : 0.08f);
+        const uint32_t tileBg = blendRgb(chromePalette.pane_header_bg, chromePalette.text_primary, chromePalette.is_dark ? 0.06f : 0.045f);
         brush->SetColor(rgb(tileBg, chromePalette.is_dark ? 0.85f : 0.75f));
         target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, y, x + 18.0f, y + 18.0f), 4.5f, 4.5f), brush);
     }
@@ -502,7 +514,7 @@ extern "C" bool vex_begin_sidebar_rows(bool exiting) {
     tooltipsEnabled = false;
     const bool compact = uiMetrics.pane_gap == 0;
     const uint32_t sidebarBg = compact ? chromePalette.pane_bg
-        : blendRgb(chromePalette.pane_bg, chromePalette.is_dark ? 0 : chromePalette.accent, chromePalette.is_dark ? 0.10f : 0.035f);
+        : blendRgb(chromePalette.pane_bg, 0, chromePalette.is_dark ? 0.10f : 0.03f);
     rectangle(0, 44, sidebarEdge, clientHeight - 44, sidebarBg);
     brush->SetColor(rgb(chromePalette.border, compact ? 0.42f : (chromePalette.is_dark ? 0.5f : 0.6f)));
     target->FillRectangle(D2D1::RectF(sidebarEdge - 1, 44, sidebarEdge, clientHeight), brush);
@@ -571,16 +583,10 @@ extern "C" void vex_draw_tab_strip_background(uint32_t active_index) {
         brush->SetColor(rgb(chromePalette.border, 0.36f * opacity));
         target->FillRectangle(D2D1::RectF(row.x - 2.5f, row.y + 7.5f, row.x - 1.5f, row.y + row.height - 7.5f), brush);
     }
-    if (!compact && !movingSidebarClip) for (uint32_t i = 0; i < tabs->count; ++i) {
-        const float reveal = tabRows[i].reveal.sample(chromeTimeMs);
-        if (reveal >= 0.999f) continue;
-        brush->SetColor(rgb(chromePalette.accent, 0.18f * (1 - reveal)));
-        target->FillRoundedRectangle(tabPill(drawTabRow(i)), brush);
-    }
 }
 
 extern "C" void vex_draw_tab_insertion_marker(VexPaneRect bounds) {
-    brush->SetColor(rgb(chromePalette.accent));
+    brush->SetColor(rgb(chromePalette.text_primary, 0.72f));
     target->FillRoundedRectangle(tabPill(bounds), brush);
 }
 
@@ -617,10 +623,6 @@ extern "C" void vex_draw_tab(uint32_t index, uint32_t count, bool active, VexTab
     const bool isHovered = (int)index == hoveredTabIndex;
     const bool compact = uiMetrics.pane_gap == 0;
     if (active && !edit.editing) tabRenameLayout.clear();
-    const float editT = index < 8
-        ? tabEditMotion[index].update(edit.editing ? 1.0f : 0.0f, chromeTimeMs, chromeMotionEnabled && edit.editing)
-        : (edit.editing ? 1.0f : 0.0f);
-    if (index < 8) chromeEffectsPending |= tabEditMotion[index].pending(chromeTimeMs);
     float inset = 9.0f;
     if (icons && icon_count && width >= 68) {
         const float tx = x + 8.0f, ty = 13.0f + dy;
@@ -645,16 +647,12 @@ extern "C" void vex_draw_tab(uint32_t index, uint32_t count, bool active, VexTab
             const float boxLeft = x + inset - 4.0f;
             const float boxRight = x + inset + textW + 2.0f;
             const float boxTop = 9.5f + dy, boxBottom = 34.5f + dy;
-            const D2D1_ROUNDED_RECT glowBox = D2D1::RoundedRect(D2D1::RectF(boxLeft - 1.0f, boxTop - 1.0f, boxRight + 1.0f, boxBottom + 1.0f), 7.0f, 7.0f);
-            brush->SetColor(rgb(chromePalette.accent, (chromePalette.is_dark ? 0.24f : 0.16f) * fmaxf(0.35f, editT)));
-            target->DrawRoundedRectangle(glowBox, brush, 2.0f);
-
             const D2D1_ROUNDED_RECT editBox = D2D1::RoundedRect(D2D1::RectF(boxLeft, boxTop, boxRight, boxBottom), 6.0f, 6.0f);
             const uint32_t fieldBg = blendRgb(chromePalette.window_bg, chromePalette.pane_bg, chromePalette.is_dark ? 0.35f : 0.55f);
             brush->SetColor(rgb(fieldBg));
             target->FillRoundedRectangle(editBox, brush);
-            brush->SetColor(rgb(blendRgb(chromePalette.active_tab_border, chromePalette.accent, 0.85f), chromePalette.is_dark ? 0.92f : 0.85f));
-            target->DrawRoundedRectangle(editBox, brush, 1.15f);
+            brush->SetColor(rgb(blendRgb(chromePalette.border, chromePalette.text_primary, chromePalette.is_dark ? 0.30f : 0.24f)));
+            target->DrawRoundedRectangle(editBox, brush, 1.0f);
 
             const float innerLeft = boxLeft + 6.0f;
             const float innerRight = boxRight - 6.0f;
@@ -692,22 +690,20 @@ extern "C" void vex_draw_tab(uint32_t index, uint32_t count, bool active, VexTab
                     if (edit.select_all) {
                         const float selW = fminf(innerW, fmaxf(4.0f, textAdv));
                         const D2D1_ROUNDED_RECT selPill = D2D1::RoundedRect(D2D1::RectF(innerLeft - 2.0f, 12.5f + dy, innerLeft + selW + 2.0f, 31.5f + dy), 3.5f, 3.5f);
-                        const uint32_t selFill = blendRgb(fieldBg, chromePalette.accent, chromePalette.is_dark ? 0.38f : 0.22f);
+                        const uint32_t selFill = blendRgb(fieldBg, chromePalette.text_primary, chromePalette.is_dark ? 0.16f : 0.12f);
                         brush->SetColor(rgb(selFill));
                         target->FillRoundedRectangle(selPill, brush);
-                        brush->SetColor(rgb(chromePalette.accent, chromePalette.is_dark ? 0.52f : 0.34f));
-                        target->DrawRoundedRectangle(selPill, brush, 1.0f);
                         label(text, innerLeft, 13.0f + dy, innerW, chromePalette.text_primary);
                     } else {
                         const float scrollX = caretX > innerW - 2.0f ? (caretX - (innerW - 2.0f)) : 0.0f;
                         const float drawW = fmaxf(innerW + scrollX + 8.0f, textAdv + 8.0f);
                         label(text, innerLeft - scrollX, 13.0f + dy, drawW, chromePalette.text_primary);
                         const float cx = fminf(innerRight - 0.5f, fmaxf(innerLeft, innerLeft + caretX - scrollX));
-                        brush->SetColor(rgb(chromePalette.accent));
+                        brush->SetColor(rgb(chromePalette.text_primary));
                         target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - 0.75f, 14.0f + dy, cx + 0.75f, 30.0f + dy), 0.75f, 0.75f), brush);
                     }
                 } else {
-                    brush->SetColor(rgb(chromePalette.accent));
+                    brush->SetColor(rgb(chromePalette.text_primary));
                     target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(innerLeft - 0.75f, 14.0f + dy, innerLeft + 0.75f, 30.0f + dy), 0.75f, 0.75f), brush);
                     const float placeholderW = fmaxf(0.0f, innerW - 4.0f);
                     if (placeholderW > 4.0f) {
@@ -793,7 +789,7 @@ static void drawPaneHeaderActions(VexPaneRect bounds, PaneChromeMotion& motion, 
         const float bx = slotX(3), cx = bx + size / 2.0f;
         if (zoomed) drawButtonPill(bx, chromePalette.active_tab_bg, 1.0f);
         else if (actionAlpha[0] > 0.0f) drawButtonPill(bx, chromePalette.inactive_tab_hover_bg, actionAlpha[0]);
-        brush->SetColor(rgb(zoomed ? chromePalette.accent : blendRgb(baseColor, chromePalette.text_primary, actionAlpha[0])));
+        brush->SetColor(rgb(zoomed ? chromePalette.text_primary : blendRgb(baseColor, chromePalette.text_primary, actionAlpha[0])));
         if (!zoomed) {
             line(cx, cy, 1.0f, -1.0f, 4.5f, -4.5f, 1.15f);
             line(cx, cy, 1.5f, -4.5f, 4.5f, -4.5f, 1.15f);
@@ -830,8 +826,8 @@ static void drawPaneHeaderActions(VexPaneRect bounds, PaneChromeMotion& motion, 
         const float bx = slotX(0), cx = bx + size / 2.0f;
         // The keyboard chord closes the active pane, never a different hovered pane.
         if (focused) offerTooltip(L"Ctrl + Shift + W", { bx, top, size, pill });
-        drawButtonPill(bx, chromePalette.is_dark ? 0x4d2b31 : 0xfad2d8, actionAlpha[3]);
-        brush->SetColor(rgb(blendRgb(baseColor, chromePalette.is_dark ? 0xffb4be : 0xb42336, actionAlpha[3])));
+        drawButtonPill(bx, chromePalette.inactive_tab_hover_bg, actionAlpha[3]);
+        brush->SetColor(rgb(blendRgb(baseColor, chromePalette.text_primary, actionAlpha[3])));
         line(cx, cy, -3.3f, -3.3f, 3.3f, 3.3f, 1.15f);
         line(cx, cy, 3.3f, -3.3f, -3.3f, 3.3f, 1.15f);
     }
@@ -856,22 +852,20 @@ extern "C" void vex_begin_pane(VexPaneRect bounds, VexPaneRect grid, uint32_t pa
     if (motion.id != pane_id) { motion = {}; motion.id = pane_id; }
     const float focus = motion.focus.update(can_focus && focused ? 1.0f : 0.0f, chromeTimeMs, chromeMotionEnabled && !joined);
     chromeEffectsPending |= motion.focus.pending(chromeTimeMs);
-    const uint32_t borderCol = blendRgb(chromePalette.border, chromePalette.active_tab_border, focus * 0.45f);
+    const uint32_t focusBorder = blendRgb(chromePalette.border, chromePalette.text_primary, chromePalette.is_dark ? 0.34f : 0.26f);
+    const uint32_t borderCol = blendRgb(chromePalette.border, focusBorder, focus);
     if (joined) {
         brush->SetColor(rgb(chromePalette.border, 0.42f));
         if (bounds.y > 44.0f) target->DrawLine(D2D1::Point2F(bounds.x, bounds.y + 0.5f), D2D1::Point2F(bounds.x + bounds.width, bounds.y + 0.5f), brush, 1);
         if (bounds.x > windowTabs->sidebar_width) target->DrawLine(D2D1::Point2F(bounds.x + 0.5f, bounds.y), D2D1::Point2F(bounds.x + 0.5f, bounds.y + bounds.height), brush, 1);
+        if (activePaneBorderEnabled && focus > 0.0f) {
+            const uint32_t rim = blendRgb(chromePalette.border, chromePalette.text_primary, chromePalette.is_dark ? 0.30f : 0.24f);
+            brush->SetColor(rgb(rim, focus * 0.65f));
+            target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bounds.x + 0.55f, bounds.y + 0.55f, bounds.x + bounds.width - 0.55f, bounds.y + bounds.height - 0.55f), 0.0f, 0.0f), brush, 1.0f);
+        }
     } else {
-        brush->SetColor(rgb(borderCol, 0.46f + focus * 0.28f));
+        brush->SetColor(rgb(borderCol, 0.40f + focus * (activePaneBorderEnabled ? 0.40f : 0.16f)));
         target->DrawRoundedRectangle(paneCard, brush, 1.0f);
-    }
-    if (activePaneBorderEnabled && focus > 0.0f) {
-        // Eased with the focus motion so the ring fades between panes instead of snapping.
-        // Inset by half the stroke so the rim stays inside the pane and is never clipped by neighbours.
-        const float inset = 0.55f, radius = joined ? 0.0f : 6.0f - inset;
-        const uint32_t ring = blendRgb(chromePalette.active_tab_border, chromePalette.accent, chromePalette.is_dark ? 0.50f : 0.65f);
-        brush->SetColor(rgb(ring, focus * 0.78f));
-        target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bounds.x + inset, bounds.y + inset, bounds.x + bounds.width - inset, bounds.y + bounds.height - inset), radius, radius), brush, 1.1f);
     }
     // A revealing pane must not paint its caption or actions over its neighbour.
     target->PushAxisAlignedClip(D2D1::RectF(bounds.x, bounds.y, bounds.x + bounds.width, bounds.y + bounds.height), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -941,8 +935,7 @@ extern "C" void vex_draw_copy_feedback(VexPaneRect grid, float cell_width, float
         const float bandCenter = (minX - bandHalfW * 0.75f) + (spanW + bandHalfW * 1.5f) * sweepT;
         const float env = (1.0f - progress) * (1.0f - progress);
         const float shimmerEnv = sinf(progress * 3.14159265f) * (1.0f - progress * 0.30f);
-        const uint32_t shimmerGlow = blendRgb(chromePalette.accent, 0xffffff, chromePalette.is_dark ? 0.38f : 0.25f);
-        const uint32_t shimmerCore = blendRgb(chromePalette.accent, 0xffffff, chromePalette.is_dark ? 0.78f : 0.58f);
+        const uint32_t shimmerCol = chromePalette.text_primary;
 
         // Share one sweep, but never fill blank rows or the padding after short lines.
         // Equal adjacent extents coalesce without allocating geometry every frame.
@@ -959,23 +952,19 @@ extern "C" void vex_draw_copy_feedback(VexPaneRect grid, float cell_width, float
             i = last;
 
             const D2D1_ROUNDED_RECT pill = D2D1::RoundedRect(D2D1::RectF(sx1, sy1, sx2, sy2), 3.5f, 3.5f);
-            brush->SetColor(rgb(chromePalette.accent, (chromePalette.is_dark ? 0.18f : 0.13f) * env));
+            brush->SetColor(rgb(shimmerCol, 0.10f * env));
             target->FillRoundedRectangle(pill, brush);
 
-            const auto drawWaveSlice = [&](float halfW, uint32_t col, float peakAlpha) {
+            const auto drawWaveSlice = [&](float halfW, float peakAlpha) {
                 const float wx1 = fmaxf(sx1, bandCenter - halfW);
                 const float wx2 = fminf(sx2, bandCenter + halfW);
                 if (wx2 > wx1 + 0.5f) {
-                    brush->SetColor(rgb(col, peakAlpha * shimmerEnv));
+                    brush->SetColor(rgb(shimmerCol, peakAlpha * shimmerEnv));
                     target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(wx1, sy1, wx2, sy2), 3.5f, 3.5f), brush);
                 }
             };
-            drawWaveSlice(bandHalfW, shimmerGlow, chromePalette.is_dark ? 0.20f : 0.15f);
-            drawWaveSlice(bandHalfW * 0.56f, shimmerCore, chromePalette.is_dark ? 0.26f : 0.20f);
-            drawWaveSlice(bandHalfW * 0.24f, 0xffffff, chromePalette.is_dark ? 0.34f : 0.25f);
-
-            brush->SetColor(rgb(shimmerGlow, (chromePalette.is_dark ? 0.60f : 0.46f) * env));
-            target->DrawRoundedRectangle(pill, brush, 1.1f);
+            drawWaveSlice(bandHalfW, 0.08f);
+            drawWaveSlice(bandHalfW * 0.45f, 0.12f);
         }
     }
     target->PopAxisAlignedClip();
@@ -993,10 +982,10 @@ extern "C" void vex_draw_tab_overview(bool animating) {
 }
 extern "C" void vex_draw_preview_close(VexPaneRect bounds, bool hovered) {
     if (hovered) {
-        brush->SetColor(rgb(chromePalette.is_dark ? 0x4d2b31 : 0xfad2d8));
+        brush->SetColor(rgb(chromePalette.inactive_tab_hover_bg));
         target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bounds.x + 2.0f, bounds.y + 2.0f, bounds.x + bounds.width - 2.0f, bounds.y + bounds.height - 2.0f), 5.0f, 5.0f), brush);
     }
-    brush->SetColor(rgb(hovered ? (chromePalette.is_dark ? 0xffb4be : 0xb42336) : chromePalette.text_muted));
+    brush->SetColor(rgb(hovered ? chromePalette.text_primary : chromePalette.text_muted));
     const float x = bounds.x + bounds.width * 0.5f, y = bounds.y + bounds.height * 0.5f;
     target->DrawLine(D2D1::Point2F(x - 3.5f, y - 3.5f), D2D1::Point2F(x + 3.5f, y + 3.5f), brush, 1.4f, roundCaps);
     target->DrawLine(D2D1::Point2F(x + 3.5f, y - 3.5f), D2D1::Point2F(x - 3.5f, y + 3.5f), brush, 1.4f, roundCaps);
@@ -1013,12 +1002,11 @@ extern "C" void vex_draw_tab_preview_card(VexPaneRect bounds, const uint8_t* tit
         brush->SetColor(rgb(chromePalette.border, 0.28f));
         target->FillRectangle(D2D1::RectF(bounds.x + 8.0f, bounds.y + 26.0f, bounds.x + bounds.width - 8.0f, bounds.y + 27.0f), brush);
     }
-    if (selected) {
-        brush->SetColor(rgb(chromePalette.accent, 0.25f));
-        target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bounds.x - 1.5f, bounds.y - 1.5f, bounds.x + bounds.width + 1.5f, bounds.y + bounds.height + 1.5f), 8.5f, 8.5f), brush, 2.5f);
-    }
-    brush->SetColor(rgb(selected ? chromePalette.accent : chromePalette.border));
-    target->DrawRoundedRectangle(card, brush, selected ? 1.6f : 1.0f);
+    const uint32_t borderCol = selected
+        ? blendRgb(chromePalette.border, chromePalette.text_primary, chromePalette.is_dark ? 0.42f : 0.34f)
+        : chromePalette.border;
+    brush->SetColor(rgb(borderCol));
+    target->DrawRoundedRectangle(card, brush, selected ? 1.25f : 1.0f);
     titleLabel(title, length, bounds.x + 10, bounds.y + 4, fmaxf(0, bounds.width - 44),
         selected ? chromePalette.text_primary : chromePalette.text_muted, paneTitleFont, { bounds.x + 2, bounds.y + 2, fmaxf(0, bounds.width - 32), 26 });
 }
@@ -1037,7 +1025,7 @@ extern "C" void vex_draw_tab_drag(VexPaneRect bounds, uint32_t source, const uin
     target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x - 2, y + 2, x + w + 2, y + h + 5), 12, 12), brush);
     const auto card = D2D1::RoundedRect(D2D1::RectF(x, y, x + w, y + h), 10, 10);
     fillUiMaterial(*target, *brush, card, chromePalette, chromePalette.active_tab_bg);
-    brush->SetColor(rgb(valid_target ? chromePalette.accent : chromePalette.text_muted, valid_target ? 0.85f : 0.6f));
+    brush->SetColor(rgb(blendRgb(chromePalette.border, chromePalette.text_primary, valid_target ? 0.32f : 0.0f), valid_target ? 0.85f : 0.6f));
     target->DrawRoundedRectangle(card, brush, 1);
     float inset = 10;
     if (icons && icon_count && w >= 68) {
@@ -1055,7 +1043,7 @@ extern "C" void vex_draw_tab_drag(VexPaneRect bounds, uint32_t source, const uin
 }
 extern "C" void vex_draw_pane_drag(VexPaneRect bounds, VexPaneRect detach_target, const uint8_t* title, size_t title_length, VexAppIcon icon, bool valid_target) {
     if (detach_target.width > 0) {
-        brush->SetColor(rgb(chromePalette.accent, 0.68f));
+        brush->SetColor(rgb(chromePalette.text_primary, 0.55f));
         target->DrawRoundedRectangle(tabPill(detach_target), brush, 1.2f);
     }
     vex_draw_tab_drag(bounds, tabs->count, title, title_length, &icon, 1, valid_target || detach_target.width > 0);
@@ -1073,11 +1061,11 @@ extern "C" void vex_draw_split_preview(VexPaneRect bounds) {
     // The outline is the hit target, so only its fill may animate.
     const auto rect = D2D1::RoundedRect(D2D1::RectF(bounds.x, bounds.y, bounds.x + bounds.width, bounds.y + bounds.height), 6.0f, 6.0f);
     if (alpha > 0.0f) {
-        brush->SetColor(D2D1::ColorF(chromePalette.accent, 0.18f * alpha));
+        brush->SetColor(D2D1::ColorF(chromePalette.text_primary, 0.08f * alpha));
         target->FillRoundedRectangle(rect, brush);
     }
-    brush->SetColor(D2D1::ColorF(chromePalette.accent, 0.78f));
-    target->DrawRoundedRectangle(rect, brush, 1.5f);
+    brush->SetColor(D2D1::ColorF(chromePalette.text_primary, 0.36f));
+    target->DrawRoundedRectangle(rect, brush, 1.25f);
 }
 extern "C" void vex_draw_path_completion(VexPaneRect bounds, const uint8_t* directory, size_t directory_length, const uint8_t* query, size_t query_length, const VexPathCompletionItem* items, size_t item_count, uint32_t flags) {
     if (!target || !brush || bounds.width <= 0.0f || bounds.height <= 0.0f) return;
@@ -1114,11 +1102,11 @@ extern "C" void vex_draw_path_completion(VexPaneRect bounds, const uint8_t* dire
     const D2D1_ROUNDED_RECT searchBox = D2D1::RoundedRect(D2D1::RectF(mx + 8.0f, my + 24.0f, mx + mw - 8.0f, my + 50.0f), 6.0f, 6.0f);
     brush->SetColor(rgb(chromePalette.pane_bg));
     target->FillRoundedRectangle(searchBox, brush);
-    brush->SetColor(rgb(chromePalette.accent, 0.85f));
-    target->DrawRoundedRectangle(searchBox, brush, 1.1f);
+    brush->SetColor(rgb(blendRgb(chromePalette.border, chromePalette.text_primary, chromePalette.is_dark ? 0.24f : 0.18f)));
+    target->DrawRoundedRectangle(searchBox, brush, 1.0f);
     brush->SetColor(rgb(chromePalette.active_tab_bg));
     target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(mx + 12.0f, my + 28.0f, mx + 28.0f, my + 46.0f), 4.0f, 4.0f), brush);
-    labelWithFont(chromeBoldFont, L"/", mx + 17.5f, my + 28.0f, 12.0f, chromePalette.accent);
+    labelWithFont(chromeBoldFont, L"/", mx + 17.5f, my + 28.0f, 12.0f, chromePalette.text_muted);
     if (query_length == 0 || !query) {
         labelWithFont(badgeFont, L"Find a file or folder...", mx + 34.0f, my + 30.0f, mw - 46.0f, chromePalette.text_muted);
     } else {
@@ -1130,7 +1118,7 @@ extern "C" void vex_draw_path_completion(VexPaneRect bounds, const uint8_t* dire
     if (visible == 0 || !items) {
         labelWithFont(badgeFont, (flags & 2) ? L"Indexing folder... You can keep typing" : (flags & 1) ? L"Unable to read this folder" : L"No matching paths", mx + 14.0f, listY + 5.0f, mw - 28.0f, chromePalette.text_muted);
     } else {
-        const uint32_t selFill = blendRgb(chromePalette.active_tab_bg, chromePalette.accent, chromePalette.is_dark ? 0.28f : 0.16f);
+        const uint32_t selFill = blendRgb(chromePalette.titlebar_bg, chromePalette.text_primary, chromePalette.is_dark ? 0.145f : 0.11f);
         for (size_t i = 0; i < visible; i++) {
             const VexPathCompletionItem& it = items[i];
             const float iy = listY + (float)i * rowH;
@@ -1138,10 +1126,6 @@ extern "C" void vex_draw_path_completion(VexPaneRect bounds, const uint8_t* dire
                 const auto selection = D2D1::RoundedRect(D2D1::RectF(mx + 6.0f, iy, mx + mw - 6.0f, iy + rowH - 2.0f), 5.0f, 5.0f);
                 brush->SetColor(rgb(selFill));
                 target->FillRoundedRectangle(selection, brush);
-                brush->SetColor(rgb(chromePalette.accent, chromePalette.is_dark ? 0.50f : 0.38f));
-                target->DrawRoundedRectangle(selection, brush, 1.0f);
-                brush->SetColor(rgb(chromePalette.accent));
-                target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(mx + 8.5f, iy + 5.0f, mx + 11.5f, iy + rowH - 7.0f), 1.5f, 1.5f), brush);
             } else if (it.hovered) {
                 const D2D1_ROUNDED_RECT rowRect = D2D1::RoundedRect(D2D1::RectF(mx + 6.0f, iy, mx + mw - 6.0f, iy + rowH - 2.0f), 5.0f, 5.0f);
                 brush->SetColor(rgb(chromePalette.inactive_tab_hover_bg));
@@ -1149,7 +1133,7 @@ extern "C" void vex_draw_path_completion(VexPaneRect bounds, const uint8_t* dire
             }
             const float ix = mx + 16.0f;
             if (it.is_directory) {
-                brush->SetColor(rgb(chromePalette.accent));
+                brush->SetColor(rgb(it.selected ? chromePalette.text_primary : chromePalette.text_muted));
                 target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ix, iy + 6.0f, ix + 5.5f, iy + 9.0f), 1.0f, 1.0f), brush);
                 target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ix, iy + 8.0f, ix + 12.5f, iy + 17.5f), 1.5f, 1.5f), brush);
             } else {
@@ -1160,7 +1144,7 @@ extern "C" void vex_draw_path_completion(VexPaneRect bounds, const uint8_t* dire
             if (it.is_directory) {
                 brush->SetColor(rgb(chromePalette.pane_bg, 0.85f));
                 target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(mx + mw - 38.0f, iy + 4.0f, mx + mw - 10.0f, iy + 20.0f), 3.5f, 3.5f), brush);
-                labelWithFont(badgeFont, L"DIR", mx + mw - 33.5f, iy + 5.0f, 24.0f, chromePalette.accent);
+                labelWithFont(badgeFont, L"DIR", mx + mw - 33.5f, iy + 5.0f, 24.0f, it.selected ? chromePalette.text_primary : chromePalette.text_muted);
             }
         }
     }

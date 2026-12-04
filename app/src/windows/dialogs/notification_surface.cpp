@@ -81,11 +81,11 @@ float NotificationSurface::draw(UiRenderer& target, UiBrush& brush, IDWriteFacto
     const auto bounds = geometry.bounds;
     const float occupied = bounds.bottom - bounds.top + 8;
     if (alpha <= 0) return occupied;
-    uint32_t accent = palette.accent;
+    uint32_t toneColor = palette.text_primary;
     switch (tone) {
-        case NotificationTone::success: accent = palette.is_dark ? 0x63d99a : 0x187248; break;
-        case NotificationTone::warning: accent = palette.is_dark ? 0xe5bb7a : 0x8c5d1b; break;
-        case NotificationTone::error: accent = palette.is_dark ? 0xf0919b : 0xad334b; break;
+        case NotificationTone::success: toneColor = palette.is_dark ? 0x63d99a : 0x187248; break;
+        case NotificationTone::warning: toneColor = palette.is_dark ? 0xe5bb7a : 0x8c5d1b; break;
+        case NotificationTone::error: toneColor = palette.is_dark ? 0xf0919b : 0xad334b; break;
         default: break;
     }
     const float radius = hasMessage ? 14 : 18;
@@ -94,7 +94,7 @@ float NotificationSurface::draw(UiRenderer& target, UiBrush& brush, IDWriteFacto
     target.FillRoundedRectangle(D2D1::RoundedRect(shadow, radius, radius), &brush);
     fillUiMaterial(target, brush, D2D1::RoundedRect(bounds, radius, radius), palette, palette.active_tab_bg, alpha);
     const auto icon = D2D1::Point2F(bounds.left + 20, bounds.top + 22);
-    brush.SetColor(D2D1::ColorF(accent, alpha));
+    brush.SetColor(D2D1::ColorF(toneColor, alpha));
     target.DrawEllipse(D2D1::Ellipse(icon, 8, 8), &brush, 1.4f);
     if (tone == NotificationTone::success) {
         target.DrawLine(D2D1::Point2F(icon.x - 3, icon.y), D2D1::Point2F(icon.x - 1, icon.y + 2), &brush, 1.5f, true);
@@ -108,16 +108,16 @@ float NotificationSurface::draw(UiRenderer& target, UiBrush& brush, IDWriteFacto
         target.DrawLine(D2D1::Point2F(icon.x, icon.y + (info ? -1 : -4)), D2D1::Point2F(icon.x, icon.y + (info ? 4 : 1)), &brush, 1.4f, true);
         target.FillEllipse(D2D1::Ellipse(D2D1::Point2F(icon.x, icon.y + (info ? -4 : 4)), 0.8f, 0.8f), &brush);
     }
-    brush.SetColor(D2D1::ColorF(accent, alpha));
+    brush.SetColor(D2D1::ColorF(palette.text_primary, alpha));
     target.DrawText(title.text, UINT32(wcslen(title.text)), heading, geometry.title, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
     if (hasMessage) {
         brush.SetColor(D2D1::ColorF(palette.text_primary, alpha * 0.88f));
         target.DrawText(message.text, UINT32(wcslen(message.text)), body, geometry.message, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
     if (action.text[0]) {
-        brush.SetColor(D2D1::ColorF(accent, alpha * (0.12f + actionPhase * 0.11f)));
+        brush.SetColor(D2D1::ColorF(palette.text_primary, alpha * (0.10f + actionPhase * 0.08f)));
         target.FillRoundedRectangle(D2D1::RoundedRect(geometry.action, 14, 14), &brush);
-        brush.SetColor(D2D1::ColorF(accent, alpha));
+        brush.SetColor(D2D1::ColorF(palette.text_primary, alpha));
         auto label = geometry.action; label.left += 12; label.right -= 6; label.top += 7;
         target.DrawText(action.text, UINT32(wcslen(action.text)), heading, label, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
@@ -130,7 +130,7 @@ float NotificationSurface::draw(UiRenderer& target, UiBrush& brush, IDWriteFacto
     target.DrawLine(D2D1::Point2F(center.x - 3.5f, center.y - 3.5f), D2D1::Point2F(center.x + 3.5f, center.y + 3.5f), &brush, 1.4f, true);
     target.DrawLine(D2D1::Point2F(center.x + 3.5f, center.y - 3.5f), D2D1::Point2F(center.x - 3.5f, center.y + 3.5f), &brush, 1.4f, true);
     if (progress > 0) {
-        brush.SetColor(D2D1::ColorF(accent, alpha));
+        brush.SetColor(D2D1::ColorF(palette.text_primary, alpha * 0.75f));
         target.FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bounds.left + 38, bounds.bottom - 5,
             bounds.left + 38 + (bounds.right - bounds.left - 54) * fminf(100, (float)progress) / 100, bounds.bottom - 3), 1, 1), &brush);
     }

@@ -112,8 +112,11 @@ pub const LayoutMotion = struct {
         if (!enabled or !self.active(now) or index >= self.previous.items.len) return placement.bounds;
         const old = self.previous.items[index];
         if (old.id != placement.id) return placement.bounds;
-        const remaining = 1 - @as(f32, @floatFromInt(now -| self.started_ms)) / @as(f32, @floatFromInt(self.transition_ms));
-        const weight = remaining * remaining * remaining;
+        const elapsed = now -| self.started_ms;
+        if (elapsed == 0) return old.bounds;
+        const remaining = 1 - @as(f32, @floatFromInt(elapsed)) / @as(f32, @floatFromInt(self.transition_ms));
+        const r2 = remaining * remaining;
+        const weight = r2 * r2;
         const final = placement.bounds;
         return .{
             .x = final.x + (old.bounds.x - final.x) * weight,

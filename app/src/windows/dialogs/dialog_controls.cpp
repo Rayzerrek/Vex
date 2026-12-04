@@ -78,7 +78,7 @@ OverlayScrollbar listOverlayGeometry(HWND control, ListOverlay& state) {
     const int count = (int)SendMessageW(control, LB_GETCOUNT, 0, 0);
     const int row = (int)SendMessageW(control, LB_GETITEMHEIGHT, 0, 0);
     if (row <= 0 || count <= 0 || bounds.bottom <= 0 || bounds.right <= 0) {
-        state.scroll.range(0, GetTickCount64()); return {};
+        state.scroll.range(0, dialogNowMs()); return {};
     }
     int extent = count * row, viewport = bounds.bottom;
     state.unitsPerStep = 1; state.pixelsPerStep = row;
@@ -92,7 +92,7 @@ OverlayScrollbar listOverlayGeometry(HWND control, ListOverlay& state) {
         extent = ((count + state.unitsPerStep - 1) / state.unitsPerStep) * width;
         viewport = bounds.right;
     }
-    const auto now = GetTickCount64();
+    const double now = dialogNowMs();
     state.scroll.range((float)(extent - viewport), now);
     auto geometry = OverlayScrollbar::compute(extent, viewport, 0, (float)viewport, (float)px(24));
     if (geometry.maximum) geometry.thumbTop = (geometry.height - geometry.thumbHeight) * state.scroll.sample(now) / geometry.maximum;
@@ -105,15 +105,16 @@ bool listOverlayHit(HWND control, const ListOverlay& state, LPARAM point) {
         (state.horizontal ? y >= bounds.bottom - px(listGutter) : x >= bounds.right - px(listGutter));
 }
 void wakeListOverlay(HWND control, ListOverlay& state) {
-    state.visibility.reveal(GetTickCount64());
-    SetTimer(control, overlayTimer, state.scroll.pending(GetTickCount64()) ? 16 : 900, nullptr);
+    const double now = dialogNowMs();
+    state.visibility.reveal((uint64_t)now);
+    SetTimer(control, overlayTimer, state.scroll.pending(now) ? 10 : 900, nullptr);
     InvalidateRect(control, nullptr, FALSE);
 }
 void paintListOverlay(HWND control, HDC dc, ListOverlay& state) {
     const auto geometry = listOverlayGeometry(control, state);
     if (!geometry.maximum) return;
     const bool active = state.hovered || state.dragging;
-    const float opacity = state.visibility.opacity(GetTickCount64(), active, overlayAnimations());
+    const float opacity = state.visibility.opacity((uint64_t)dialogNowMs(), active, overlayAnimations());
     if (opacity <= 0) return;
     RECT bounds; GetClientRect(control, &bounds);
     const float width = (float)px(active ? 5 : 3), inset = (float)px(4);
@@ -134,7 +135,7 @@ void paintListOverlay(HWND control, HDC dc, ListOverlay& state) {
     graphics.FillPath(&brush, &path);
 }
 int syncListPosition(HWND control, ListOverlay& state) {
-    const int offset = (int)lroundf(state.scroll.sample(GetTickCount64()));
+    const int offset = (int)lroundf(state.scroll.sample(dialogNowMs()));
     const int first = (offset / state.pixelsPerStep) * state.unitsPerStep;
     // Native selection/hit testing needs a row index; painting and dragging share a pixel offset.
     if (DefSubclassProc(control, LB_GETTOPINDEX, 0, 0) != first) nativeListMessage(control, state, LB_SETTOPINDEX, first, 0);
@@ -144,7 +145,7 @@ void paintListContent(HWND control, HDC dc, ListOverlay& state) {
     RECT bounds; GetClientRect(control, &bounds);
     listOverlayGeometry(control, state);
     // LB_SETTOPINDEX can repaint synchronously. Never mutate native scrolling during a paint.
-    const int offset = (int)lroundf(state.scroll.sample(GetTickCount64()));
+    const int offset = (int)lroundf(state.scroll.sample(dialogNowMs()));
     const int row = (int)SendMessageW(control, LB_GETITEMHEIGHT, 0, 0);
     if (row <= 0) return;
     const int count = (int)SendMessageW(control, LB_GETCOUNT, 0, 0);
@@ -225,11 +226,17 @@ LRESULT CALLBACK listOverlayInput(HWND control, UINT message, WPARAM wparam, LPA
         return 0;
     }
     if (message == WM_TIMER && wparam == overlayTimer) {
-        const auto now = GetTickCount64();
+        const double now = dialogNowMs();
         if (!overlayAnimations()) state.scroll.moveTo(state.scroll.destination, now, false);
-        const float opacity = state.visibility.opacity(now, state.hovered || state.dragging, overlayAnimations());
+        const float opacity = state.visibility.opacity((uint64_t)now, state.hovered || state.dragging, overlayAnimations());
         KillTimer(control, overlayTimer);
-        if (state.scroll.pending(now) || (opacity > 0 && !state.hovered && !state.dragging)) SetTimer(control, overlayTimer, 16, nullptr);
+        if (state.scroll.pending(now)) {
+            SetTimer(control, overlayTimer, 10, nullptr);
+        } else if (opacity > 0 && !state.hovered && !state.dragging) {
+            const uint64_t nowMs = (uint64_t)now;
+            const UINT delay = nowMs >= state.visibility.hideAt ? 10 : (UINT)(state.visibility.hideAt - nowMs);
+            SetTimer(control, overlayTimer, delay < 10 ? 10 : delay, nullptr);
+        }
         InvalidateRect(control, nullptr, FALSE);
         return 0;
     }
@@ -241,7 +248,7 @@ LRESULT CALLBACK listOverlayInput(HWND control, UINT message, WPARAM wparam, LPA
         const float step = lines == WHEEL_PAGESCROLL ? (float)(state.horizontal ? bounds.right : bounds.bottom) :
             (float)lines * (state.horizontal ? px(32) : state.pixelsPerStep);
         const float delta = (float)(short)HIWORD(wparam) / WHEEL_DELTA;
-        state.scroll.moveTo(state.scroll.destination + (message == WM_MOUSEHWHEEL ? delta : -delta) * step, GetTickCount64(), overlayAnimations());
+        state.scroll.wheel((message == WM_MOUSEHWHEEL ? delta : -delta) * step, dialogNowMs(), overlayAnimations());
         wakeListOverlay(control, state);
         return 0;
     }
@@ -257,7 +264,7 @@ LRESULT CALLBACK listOverlayInput(HWND control, UINT message, WPARAM wparam, LPA
         if (state.dragging) {
             const auto geometry = listOverlayGeometry(control, state);
             const float point = (float)(state.horizontal ? (short)LOWORD(lparam) : (short)HIWORD(lparam));
-            state.scroll.moveTo((float)geometry.target(point, state.grab), GetTickCount64(), false);
+            state.scroll.moveTo((float)geometry.target(point, state.grab), dialogNowMs(), false);
             syncListPosition(control, state);
             wakeListOverlay(control, state);
             return 0;
@@ -278,7 +285,7 @@ LRESULT CALLBACK listOverlayInput(HWND control, UINT message, WPARAM wparam, LPA
             const HWND capture = GetCapture();
             state.ownsCapture = capture != control && (!state.combo || capture != state.combo);
             if (state.ownsCapture) SetCapture(control);
-            state.scroll.moveTo((float)geometry.target(point, state.grab), GetTickCount64(), false);
+            state.scroll.moveTo((float)geometry.target(point, state.grab), dialogNowMs(), false);
             syncListPosition(control, state);
             wakeListOverlay(control, state);
             return 0;
@@ -301,11 +308,11 @@ LRESULT CALLBACK listOverlayInput(HWND control, UINT message, WPARAM wparam, LPA
         state.dragging = false;
         wakeListOverlay(control, state);
     }
-    if (message == LB_GETTOPINDEX) return (int)(state.scroll.sample(GetTickCount64()) / state.pixelsPerStep) * state.unitsPerStep;
+    if (message == LB_GETTOPINDEX) return (int)(state.scroll.sample(dialogNowMs()) / state.pixelsPerStep) * state.unitsPerStep;
     if (message == LB_RESETCONTENT) state.scroll = {};
     if (message == LB_SETTOPINDEX) {
         listOverlayGeometry(control, state);
-        state.scroll.moveTo((float)((int)wparam / state.unitsPerStep * state.pixelsPerStep), GetTickCount64(), false);
+        state.scroll.moveTo((float)((int)wparam / state.unitsPerStep * state.pixelsPerStep), dialogNowMs(), false);
         syncListPosition(control, state); wakeListOverlay(control, state);
         return 0;
     }
@@ -331,13 +338,13 @@ LRESULT CALLBACK listOverlayInput(HWND control, UINT message, WPARAM wparam, LPA
             listOverlayGeometry(control, state);
             RECT bounds; GetClientRect(control, &bounds);
             const float top = (float)(selected / state.unitsPerStep * state.pixelsPerStep);
-            state.scroll.reveal(top, top + state.pixelsPerStep, (float)(state.horizontal ? bounds.right : bounds.bottom), GetTickCount64(), !showing && overlayAnimations());
+            state.scroll.reveal(top, top + state.pixelsPerStep, (float)(state.horizontal ? bounds.right : bounds.bottom), dialogNowMs(), !showing && overlayAnimations());
             syncListPosition(control, state); wakeListOverlay(control, state);
         }
     } else if (message == WM_VSCROLL || message == WM_HSCROLL) {
         const int first = (int)DefSubclassProc(control, LB_GETTOPINDEX, 0, 0);
         listOverlayGeometry(control, state);
-        state.scroll.moveTo((float)(first / state.unitsPerStep * state.pixelsPerStep), GetTickCount64(), false);
+        state.scroll.moveTo((float)(first / state.unitsPerStep * state.pixelsPerStep), dialogNowMs(), false);
         wakeListOverlay(control, state);
     }
     return result;
@@ -447,7 +454,7 @@ LRESULT CALLBACK themedCombo(HWND control, UINT message, WPARAM wparam, LPARAM l
             FillRect(dc, &bounds, GetDlgCtrlID(control) == densityId ? host.background : host.field);
             RECT field = bounds; InflateRect(&field, -1, -1);
             const bool focus = GetFocus() == control;
-            const COLORREF stroke = focus ? color(host.model.palette.accent) : color(host.model.palette.border);
+            const COLORREF stroke = focus ? focusBorderColor() : color(host.model.palette.border);
             roundedFill(dc, field, fieldColor(), stroke, px(12));
             wchar_t text[256]; GetWindowTextW(control, text, 256);
             RECT label = field; label.left += px(12); label.right -= px(32);
@@ -941,7 +948,7 @@ INT_PTR inspectListScroll(HWND window, WPARAM wparam, LPARAM lparam) {
     }
     if (!state) { SetWindowLongPtrW(window, DWLP_MSGRESULT, -1); return TRUE; }
     const auto geometry = listOverlayGeometry(control, *state);
-    const auto now = GetTickCount64();
+    const double now = dialogNowMs();
     const float value = lparam == 1 ? state->scroll.destination : lparam == 2 ? (float)state->scroll.pending(now) :
         lparam == 3 ? geometry.thumbTop : lparam == 4 ? (float)px(listGutter) : lparam == 5 ? state->scroll.maximum : state->scroll.sample(now);
     SetWindowLongPtrW(window, DWLP_MSGRESULT, (LONG_PTR)lroundf(value * 1000));

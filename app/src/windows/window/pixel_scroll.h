@@ -26,6 +26,12 @@ struct PixelScroll {
         if (!animate) { from = destination = next; started = now; }
         else if (next != destination) { from = sample(now); destination = next; started = now; }
     }
+    constexpr void wheel(float delta, double now, bool animate) {
+        const float current = sample(now);
+        const float pendingDelta = destination - current;
+        const bool reverses = (delta < 0 && pendingDelta > 0) || (delta > 0 && pendingDelta < 0);
+        moveTo((reverses ? current : destination) + delta, now, animate);
+    }
     constexpr void reveal(float top, float bottom, float viewport, double now, bool animate) {
         if (top < destination) moveTo(top, now, animate);
         else if (bottom > destination + viewport) moveTo(bottom - viewport, now, animate);
