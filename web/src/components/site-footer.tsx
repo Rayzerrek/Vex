@@ -10,7 +10,7 @@ export function SiteFooter() {
         className="ml-auto flex gap-5 [&_a:hover]:text-ink"
       >
         <Link to={docsPath}>Documentation</Link>
-        <a href={repository}>Source code</a>
+        <a href={repository}>Steal my code</a>
       </nav>
     </footer>
   );

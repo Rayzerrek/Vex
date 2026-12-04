@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { isValidElement, type ReactNode } from "react";
 import { CodeBlock } from "./code-block";
 
 type DocPage = {
@@ -1216,6 +1216,52 @@ export const docsPages: DocPage[] = pages.map(
     }))
   })
 );
+
+// Read the static article content without mounting interactive examples or copy buttons.
+function searchText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(searchText).join("");
+  if (
+    !isValidElement<{
+      children?: ReactNode;
+      caption?: string;
+      headers?: string[];
+      rows?: ReactNode[][];
+    }>(node)
+  )
+    return "";
+  const { children, caption, headers, rows } = node.props;
+  if (rows)
+    return ` ${[caption, ...(headers ?? []), ...rows.flat().map(searchText)].filter(Boolean).join(" ")} `;
+  const text = searchText(children);
+  return node.type === Note ||
+    node.type === CodeBlock ||
+    (typeof node.type === "string" &&
+      ["p", "li", "pre", "h3"].includes(node.type))
+    ? ` ${text} `
+    : text;
+}
+
+// eslint-disable-next-line react-refresh/only-export-components -- Shared static document content.
+export function readDocsSearchEntries() {
+  return pages.flatMap(
+    ({ slug, title, group, description, lead, sections }) => [
+      {
+        slug,
+        title,
+        context: group,
+        text: `${description} ${searchText(lead)}`
+      },
+      ...sections.map(({ id, title: sectionTitle, body }) => ({
+        slug,
+        section: id,
+        title: sectionTitle,
+        context: `${group} / ${title}`,
+        text: searchText(body)
+      }))
+    ]
+  );
+}
 
 export function DocContent({ slug }: { slug: string }) {
   const page = pages.find((candidate) => candidate.slug === slug);

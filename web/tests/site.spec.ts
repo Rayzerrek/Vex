@@ -33,12 +33,11 @@ test("home and client-side guide navigation", async ({ page }) => {
     "Installation"
   );
   await page.keyboard.press("Control+k");
-  const search = page.getByRole("searchbox");
+  const search = page.getByRole("combobox", { name: "Search documentation" });
   await expect(search).toBeFocused();
   await search.fill("keyboard");
   await page
-    .getByRole("navigation", { name: "Documentation", exact: true })
-    .getByRole("link", { name: "Keyboard shortcuts", exact: true })
+    .getByRole("option", { name: "Keyboard shortcuts", exact: true })
     .click();
   await expect(page).toHaveURL(new RegExp(`${guidePath("shortcuts")}$`));
   await expect(page).toHaveTitle("Keyboard shortcuts — Vex Docs");
@@ -61,27 +60,68 @@ test("website follows system color scheme", async ({ page }) => {
   ).toHaveCount(0);
 });
 
-test("search finds sections, empty results and Escape", async ({ page }) => {
+test("search navigates by keyboard and restores focus on Escape", async ({
+  page
+}) => {
   await page.goto(docsPath);
-  await page.keyboard.press("Control+k");
-  await page.getByRole("searchbox").fill("reload without restarting");
-  await page
-    .getByRole("navigation", { name: "Documentation", exact: true })
-    .getByRole("link", { name: "Reload without restarting", exact: true })
-    .click();
+  const trigger = page.getByRole("button", {
+    name: "Search docs",
+    exact: true
+  });
+  const dialog = page.getByRole("dialog", { name: "Search documentation" });
+  const input = dialog.getByRole("combobox");
+  await trigger.click();
+  await expect(input).toBeFocused();
+  await expect(dialog.getByText("Browse guides")).toBeVisible();
+  const second = dialog.getByRole("option").nth(1);
+  await page.keyboard.press("ArrowDown");
+  await expect(second).toHaveAttribute("aria-selected", "true");
+  await expect(input).toHaveAttribute(
+    "aria-activedescendant",
+    (await second.getAttribute("id"))!
+  );
+  await page.keyboard.press("ArrowUp");
+  await expect(second).toHaveAttribute("aria-selected", "false");
+  await input.fill("restarting reload");
+  await expect(
+    dialog.getByRole("option", { selected: true })
+  ).toHaveAccessibleName("Reload without restarting");
+  await page.keyboard.press("Enter");
   await expect(page).toHaveURL(
     new RegExp(`${guidePath("configuration")}#reload$`)
   );
   await expect(page.locator("#reload")).toBeInViewport();
-  await page.keyboard.press("Control+k");
-  await page.getByRole("searchbox").fill("no-such-guide");
-  await expect(page.getByRole("status")).toContainText("No matching guides");
+  await expect(dialog).toBeHidden();
+  await trigger.click();
+  await input.fill("no-such-guide");
+  await expect(dialog.getByText("No matching results")).toBeVisible();
+  await expect(input).toHaveAttribute("aria-expanded", "false");
   await page.keyboard.press("Escape");
-  const menu = page.getByRole("button", {
-    name: "Open documentation navigation"
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await trigger.click();
+  await expect(input).toHaveValue("");
+  await dialog.getByRole("button", { name: "Close search" }).click();
+  await expect(trigger).toBeFocused();
+});
+
+test("search highlights text from a section and opens its anchor", async ({
+  page
+}) => {
+  await page.goto(docsPath);
+  await page.getByRole("button", { name: "Search docs", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Search documentation" });
+  await dialog.getByRole("combobox").fill("ghostty-vt.dll");
+  const result = dialog.getByRole("option", {
+    name: "Download and install",
+    exact: true
   });
-  if (await menu.isVisible()) await expect(menu).toBeFocused();
-  else await expect(page.getByRole("searchbox")).toHaveValue("");
+  await expect(result.locator("mark")).toHaveText("ghostty-vt.dll");
+  await result.click();
+  await expect(page).toHaveURL(
+    new RegExp(`${guidePath("getting-started")}#download$`)
+  );
+  await expect(page.locator("#download")).toBeInViewport();
 });
 
 test("legacy bookmarks redirect with query and hash", async ({ page }) => {
@@ -189,6 +229,9 @@ test("documentation works without JavaScript", async ({
       await page.goto(`http://127.0.0.1:4173${guidePath(slug)}/`);
       await expect(page.locator(".doc-article > h1")).toBeVisible();
       await expect(page.locator(".doc-section").first()).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Search docs", exact: true })
+      ).toBeHidden();
       await expect(
         page.getByRole("navigation", { name: "Documentation", exact: true })
       ).toBeVisible();

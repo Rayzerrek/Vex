@@ -218,22 +218,136 @@
     @apply md:sticky md:top-24 md:max-h-[calc(100dvh-8rem)] md:overflow-y-auto;
   }
   .docs-sidebar {
-    @apply border-b border-rule py-6 md:border-0 md:py-0;
+    @apply border-b border-rule md:border-0;
   }
-  .docs-home {
-    @apply mb-5 hidden text-nav font-medium md:inline-block;
+  .docs-sidebar-tools {
+    @apply flex items-center gap-2 py-2 md:mb-7 md:block md:p-0;
   }
-  .docs-search {
-    @apply mb-7 flex items-center gap-2 rounded-md border border-rule bg-surface p-2.5 focus-within:outline-2 focus-within:outline-accent;
+  .docs-mobile-title {
+    @apply mr-auto text-nav text-soft md:hidden;
   }
-  .docs-search > svg {
-    @apply size-4 text-soft;
+  .docs-sidebar-tools .docs-menu-toggle {
+    @apply md:hidden;
   }
-  .docs-search input {
-    @apply min-w-0 w-full text-xs outline-none placeholder:text-soft;
+  .docs-sidebar-links {
+    @apply pb-6 md:pb-0;
   }
-  .docs-search kbd {
-    @apply whitespace-nowrap font-sans text-[9px] text-soft;
+  .docs-search-trigger {
+    @apply flex min-h-11 shrink-0 touch-manipulation items-center gap-2 rounded-md border border-rule bg-surface px-2.5 text-left text-xs text-soft active:bg-wash md:w-full;
+  }
+  .docs-search-trigger > svg {
+    @apply size-4;
+  }
+  .docs-search-trigger:focus-visible,
+  .docs-search-close:focus-visible,
+  .docs-search-result:focus-visible {
+    outline-color: var(--ink);
+    outline-offset: -2px;
+  }
+  .docs-search-trigger kbd,
+  .docs-search-hints kbd {
+    @apply inline-flex min-w-5 items-center justify-center whitespace-nowrap rounded-sm border border-rule px-1 py-0.5 font-mono text-[10px] leading-none;
+  }
+  .docs-search-trigger kbd {
+    @apply ml-auto hidden md:inline-flex;
+  }
+  .docs-search-dialog {
+    --search-top: clamp(0.5rem, 11dvh, 7rem);
+    position: fixed;
+    inset: var(--search-top) 0 auto;
+    width: min(36rem, calc(100% - 1.5rem));
+    margin-inline: auto;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: 0.875rem;
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: 0 16px 52px rgb(0 0 0 / 24%);
+  }
+  .docs-search-dialog::backdrop {
+    background: rgb(0 0 0 / 32%);
+  }
+  .docs-search-panel {
+    display: flex;
+    max-height: min(36rem, calc(100dvh - var(--search-top) - 0.75rem));
+    flex-direction: column;
+  }
+  .docs-search-field {
+    @apply flex shrink-0 items-center gap-3 border-b border-rule px-3 py-1.5 sm:px-4;
+  }
+  .docs-search-field > svg {
+    @apply text-soft;
+  }
+  .docs-search-field input {
+    @apply min-h-11 min-w-0 flex-1 text-base outline-none placeholder:text-soft;
+  }
+  .docs-search-field input:focus-visible {
+    outline: none;
+  }
+  .docs-search-close {
+    @apply grid size-11 shrink-0 touch-manipulation place-items-center rounded-md text-soft active:bg-wash;
+  }
+  .docs-search-results {
+    @apply min-h-0 overflow-y-auto overscroll-contain p-2;
+    scroll-padding-block: 0.5rem;
+  }
+  .docs-search-label {
+    @apply px-3 pt-1.5 pb-2 text-xs font-medium text-soft;
+  }
+  .docs-search-result {
+    @apply grid touch-manipulation grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-2 rounded-md border border-transparent px-2.5 py-2 text-ink sm:gap-3;
+  }
+  .docs-search-result[aria-selected="true"],
+  .docs-search-result:active {
+    @apply border-rule bg-wash;
+  }
+  .docs-search-result > svg {
+    @apply mt-0.5 size-4 text-soft;
+  }
+  .docs-search-result-copy {
+    @apply grid min-w-0 gap-0.5;
+  }
+  .docs-search-context,
+  .docs-search-excerpt {
+    @apply text-xs leading-relaxed text-soft;
+  }
+  .docs-search-context {
+    @apply truncate;
+  }
+  .docs-search-excerpt {
+    @apply line-clamp-2;
+  }
+  .docs-search-title {
+    @apply text-nav font-medium wrap-anywhere;
+  }
+  .docs-search-result mark {
+    @apply rounded-xs font-semibold text-ink;
+    background: color-mix(in srgb, var(--ink) 12%, transparent);
+  }
+  .docs-search-dialog ::selection {
+    background: var(--ink);
+    color: var(--surface);
+  }
+  .docs-search-enter {
+    @apply self-center opacity-0;
+  }
+  .docs-search-result[aria-selected="true"] .docs-search-enter {
+    @apply opacity-100;
+  }
+  .docs-search-empty {
+    @apply px-3 py-8 text-center text-nav;
+  }
+  .docs-search-empty p + p {
+    @apply mt-1 text-soft;
+  }
+  .docs-search-hints {
+    @apply hidden shrink-0 items-center gap-4 border-t border-rule bg-paper px-4 py-2.5 text-xs text-soft md:flex;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .docs-search-trigger:hover,
+    .docs-search-close:hover {
+      @apply bg-wash text-ink;
+    }
   }
   .docs-nav-group {
     @apply mb-7;
@@ -247,17 +361,11 @@
   .docs-nav-group [aria-current="page"] {
     @apply bg-wash text-ink;
   }
-  .docs-nav-group .search-section {
-    @apply pl-5 text-xs;
-  }
   .docs-source {
     @apply flex items-center gap-2 border-t border-rule px-3 pt-5 text-xs text-soft hover:text-ink;
   }
   .docs-source svg {
     @apply size-3;
-  }
-  .search-empty {
-    @apply px-3 pb-6 text-nav text-soft;
   }
   .doc-article {
     @apply min-w-0 pt-7 md:pt-0;
@@ -431,9 +539,6 @@
   .doc-pagination a:hover {
     @apply underline underline-offset-4;
   }
-  .docs-mobile-bar {
-    @apply flex items-center justify-between border-b border-rule py-2 text-nav text-soft md:hidden;
-  }
   .mobile-toc {
     @apply mt-5 border-b border-rule pb-4 text-nav xl:hidden;
   }
@@ -454,11 +559,17 @@
   }
 }
 
-html:not([data-js]) :is(.copy-button, .docs-search, .docs-mobile-bar button) {
+html:not([data-js]) :is(.copy-button, .docs-sidebar-tools) {
   display: none;
 }
+html:has(.docs-search-dialog[open]) {
+  overflow: hidden;
+}
 @media (width < 48rem) {
-  html[data-js] .docs-sidebar:not(.is-open) {
+  .docs-search-dialog {
+    --search-top: 0.75rem;
+  }
+  html[data-js] .docs-sidebar-links:not(.is-open) {
     display: none;
   }
 }
