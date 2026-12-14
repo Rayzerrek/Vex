@@ -353,6 +353,69 @@ static bool drawCustomGlyph(uint32_t cp, float x, float y, float w, float h, uin
     return false;
 }
 
+static bool drawUnderlinePattern(uint8_t style, float x, float y, float w, float h) {
+    const float left = snapDip(x);
+    const float top = snapDip(y);
+    const float right = snapDip(x + w);
+    const float bottom = snapDip(y + h);
+    const float cw = right - left;
+    const float ch = bottom - top;
+    if (cw <= 0.0f || ch <= 0.0f) return false;
+    const float px = dpiScale > 0.0f ? (1.0f / dpiScale) : 1.0f;
+    const float lightT = fmaxf(px, roundf(dpiScale) * px);
+    const float uy = snapDip(bottom - lightT - px);
+    if (style == 4) {
+        const float dotW = fmaxf(px, snapDip(cw * 0.25f));
+        const float d0 = snapDip(left + cw * 0.125f);
+        const float d1 = snapDip(left + cw * 0.625f);
+        rectBounds(d0, uy, fminf(right, d0 + dotW), uy + lightT, 0xffffff);
+        rectBounds(d1, uy, fminf(right, d1 + dotW), uy + lightT, 0xffffff);
+        return true;
+    }
+    if (style == 5) {
+        const float dashW = fmaxf(px, snapDip(cw * 0.6f));
+        const float dx = snapDip(left + (cw - dashW) * 0.5f);
+        rectBounds(dx, uy, fminf(right, dx + dashW), uy + lightT, 0xffffff);
+        return true;
+    }
+    if (style == 3 && drawingFactory) {
+        const float stroke = fmaxf(px, lightT * 0.9f);
+        const float amp = fmaxf(px, fminf(ch * 0.12f, 2.5f * px));
+        const float midY = bottom - amp - stroke * 0.5f - px * 0.5f;
+        RendererComPtr<ID2D1PathGeometry> path;
+        RendererComPtr<ID2D1GeometrySink> sink;
+        if (SUCCEEDED(drawingFactory->CreatePathGeometry(&path)) && path && SUCCEEDED(path->Open(&sink)) && sink) {
+            // Extend half a period past both edges and clip to [left, right] so adjacent cells join seamlessly.
+            const float half = cw * 0.5f;
+            sink->BeginFigure(D2D1::Point2F(left - half, midY), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink->AddBezier(D2D1::BezierSegment(
+                D2D1::Point2F(left - cw * 0.32f, midY + amp),
+                D2D1::Point2F(left - cw * 0.18f, midY + amp),
+                D2D1::Point2F(left, midY)));
+            sink->AddBezier(D2D1::BezierSegment(
+                D2D1::Point2F(left + cw * 0.18f, midY - amp),
+                D2D1::Point2F(left + cw * 0.32f, midY - amp),
+                D2D1::Point2F(left + half, midY)));
+            sink->AddBezier(D2D1::BezierSegment(
+                D2D1::Point2F(left + cw * 0.68f, midY + amp),
+                D2D1::Point2F(left + cw * 0.82f, midY + amp),
+                D2D1::Point2F(right, midY)));
+            sink->AddBezier(D2D1::BezierSegment(
+                D2D1::Point2F(right + cw * 0.18f, midY - amp),
+                D2D1::Point2F(right + cw * 0.32f, midY - amp),
+                D2D1::Point2F(right + half, midY)));
+            sink->EndFigure(D2D1_FIGURE_END_OPEN);
+            sink->Close();
+            glyphTarget->PushAxisAlignedClip(D2D1::RectF(left, top, right, bottom), D2D1_ANTIALIAS_MODE_ALIASED);
+            glyphBrush->SetColor(rgb(0xffffff));
+            glyphTarget->DrawGeometry(path.Get(), glyphBrush, stroke);
+            glyphTarget->PopAxisAlignedClip();
+        }
+        return true;
+    }
+    return false;
+}
+
 namespace {
 struct MeasuredAtlasLayout {
     TerminalTextLayout layout;
@@ -380,7 +443,12 @@ MeasuredAtlasLayout measuredAtlasLayout;
 static HRESULT paintAtlasGlyph(ID2D1RenderTarget* raster, ID2D1SolidColorBrush* rasterBrush, const uint8_t* utf8, size_t length, uint32_t flags, float x, float y, float width, float height) {
     glyphTarget = raster; glyphBrush = rasterBrush;
     bool custom = false;
-    if (length == 3 && (utf8[0] & 0xf0) == 0xe0) {
+    if (length == 2 && utf8[0] == 0xff) {
+        drawUnderlinePattern(utf8[1], x, y, width, height);
+        glyphTarget = nullptr; glyphBrush = nullptr;
+        measuredAtlasLayout.reset();
+        return S_OK;
+    } else if (length == 3 && (utf8[0] & 0xf0) == 0xe0) {
         const uint32_t cp = ((uint32_t)(utf8[0] & 15) << 12) | ((uint32_t)(utf8[1] & 63) << 6) | (utf8[2] & 63);
         custom = drawCustomGlyph(cp, x, y, width, height, 0xffffff);
     }
@@ -511,34 +579,63 @@ void clearTerminalDrawingFontCache() {
     layoutClock = 0;
     clearTerminalTypographyCache();
 }
-extern "C" int vex_draw_run(uint16_t column, uint16_t row, uint16_t cells, const uint8_t* utf8, size_t length, uint32_t foreground, uint32_t background, uint32_t flags) {
+extern "C" int vex_draw_run(uint16_t column, uint16_t row, uint16_t cells, const uint8_t* utf8, size_t length, uint32_t foreground, uint32_t background, uint32_t underline_color, uint32_t flags) {
     const float x = gridLeft + column * cellWidth, y = gridTop + row * cellHeight, width = cells * cellWidth;
     HRESULT result = S_OK;
     if (cellLayer != 2 && background != paneBackground) result = renderer->terminal.drawSolid(snapDip(x), snapDip(y), snapDip(x + width), snapDip(y + cellHeight), background);
-    if (cellLayer == 1 || !length || (flags & 16) || FAILED(result)) return (int)renderer->terminalResult(result);
-    if (!utf8 || length > 65536) return (int)renderer->terminalResult(E_INVALIDARG);
-    size_t trimmed = length;
-    while (trimmed && utf8[trimmed - 1] == ' ') trimmed--;
-    bool ascii = length == cells;
-    for (size_t i = 0; ascii && i < trimmed; i++) ascii = utf8[i] >= 32 && utf8[i] <= 126;
-    if (ascii) {
-        for (size_t i = 0; i < trimmed && SUCCEEDED(result);) {
-            size_t start = trimmed - i, end = start;
-            if (ligatures) ligatures->next(utf8 + i, trimmed - i, flags, start, end);
-            for (size_t plain = 0; plain < start && SUCCEEDED(result); ++plain) {
-                const size_t column = i + plain;
-                if (utf8[column] != ' ') result = renderer->terminal.drawGlyph(x + (float)column * cellWidth, y, cellWidth, cellHeight,
-                    utf8 + column, 1, flags, foreground, paintAtlasGlyph, 255, false, measureAtlasGlyph, true);
+    if (cellLayer == 1 || (flags & 64) || FAILED(result)) return (int)renderer->terminalResult(result);
+    if (length) {
+        if (!utf8 || length > 65536) return (int)renderer->terminalResult(E_INVALIDARG);
+        size_t trimmed = length;
+        while (trimmed && utf8[trimmed - 1] == ' ') trimmed--;
+        bool ascii = length == cells;
+        for (size_t i = 0; ascii && i < trimmed; i++) ascii = utf8[i] >= 32 && utf8[i] <= 126;
+        if (ascii) {
+            for (size_t i = 0; i < trimmed && SUCCEEDED(result);) {
+                size_t start = trimmed - i, end = start;
+                if (ligatures) ligatures->next(utf8 + i, trimmed - i, flags, start, end);
+                for (size_t plain = 0; plain < start && SUCCEEDED(result); ++plain) {
+                    const size_t col = i + plain;
+                    if (utf8[col] != ' ') result = renderer->terminal.drawGlyph(x + (float)col * cellWidth, y, cellWidth, cellHeight,
+                        utf8 + col, 1, flags, foreground, paintAtlasGlyph, 255, false, measureAtlasGlyph, true);
+                }
+                if (end > start && SUCCEEDED(result)) result = drawLigature(x + (float)(i + start) * cellWidth, y, utf8 + i + start, end - start, flags, foreground);
+                i += end;
             }
-            if (end > start && SUCCEEDED(result)) result = drawLigature(x + (float)(i + start) * cellWidth, y, utf8 + i + start, end - start, flags, foreground);
-            i += end;
+        } else if (trimmed) {
+            const bool cellAligned = terminalCellGlyph(utf8, trimmed);
+            result = renderer->terminal.drawGlyph(x, y, width, cellHeight, utf8, trimmed, flags, foreground, paintAtlasGlyph, 255, cellAligned, cellAligned ? nullptr : measureAtlasGlyph, !cellAligned);
         }
-    } else if (trimmed) {
-        const bool cellAligned = terminalCellGlyph(utf8, trimmed);
-        result = renderer->terminal.drawGlyph(x, y, width, cellHeight, utf8, trimmed, flags, foreground, paintAtlasGlyph, 255, cellAligned, cellAligned ? nullptr : measureAtlasGlyph, !cellAligned);
     }
-    if (SUCCEEDED(result) && (flags & 4)) result = renderer->terminal.drawSolid(x, y + cellHeight - 2, x + width, y + cellHeight - 1, foreground);
-    if (SUCCEEDED(result) && (flags & 8)) result = renderer->terminal.drawSolid(x, y + cellHeight * 0.55f, x + width, y + cellHeight * 0.55f + 1, foreground);
+    const uint32_t underlineStyle = (flags >> 2) & 7u;
+    const float px = dpiScale > 0.0f ? (1.0f / dpiScale) : 1.0f;
+    const float lightT = fmaxf(px, roundf(dpiScale) * px);
+    if (SUCCEEDED(result) && underlineStyle != 0) {
+        const float runLeft = snapDip(x), runRight = snapDip(x + width);
+        if (underlineStyle == 1) {
+            const float uy = snapDip(y + cellHeight - lightT - px);
+            result = renderer->terminal.drawSolid(runLeft, uy, runRight, uy + lightT, underline_color);
+        } else if (underlineStyle == 2) {
+            const float bottomY = snapDip(y + cellHeight - lightT);
+            const float topY = snapDip(bottomY - 2.0f * lightT);
+            result = renderer->terminal.drawSolid(runLeft, topY, runRight, topY + lightT, underline_color);
+            if (SUCCEEDED(result)) result = renderer->terminal.drawSolid(runLeft, bottomY, runRight, bottomY + lightT, underline_color);
+        } else if (underlineStyle >= 3 && underlineStyle <= 5) {
+            const uint8_t key[2] = { 0xff, (uint8_t)underlineStyle };
+            for (uint16_t c = 0; c < cells && SUCCEEDED(result); ++c) {
+                result = renderer->terminal.drawGlyph(x + (float)c * cellWidth, y, cellWidth, cellHeight,
+                    key, sizeof(key), 0, underline_color, paintAtlasGlyph, 255, true, nullptr, false);
+            }
+        }
+    }
+    if (SUCCEEDED(result) && (flags & 32)) {
+        const float sy = snapDip(y + cellHeight * 0.55f);
+        result = renderer->terminal.drawSolid(snapDip(x), sy, snapDip(x + width), sy + lightT, foreground);
+    }
+    if (SUCCEEDED(result) && (flags & 128)) {
+        const float oy = snapDip(y);
+        result = renderer->terminal.drawSolid(snapDip(x), oy, snapDip(x + width), oy + lightT, foreground);
+    }
     return (int)renderer->terminalResult(result);
 }
 extern "C" void vex_terminal_cell_layer(uint32_t layer) { cellLayer = layer; }

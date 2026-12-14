@@ -40,6 +40,28 @@ int child(const char* scenario) {
         Sleep(30000);
         return 0;
     }
+    if (!strcmp(scenario, "tui-replies")) {
+        const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+        DWORD inputMode;
+        if (!GetConsoleMode(input, &inputMode) || !SetConsoleMode(input,
+            (inputMode | ENABLE_VIRTUAL_TERMINAL_INPUT) & ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT))) return 30;
+        const char* queries = "\x1b[>q\x1b]11;?\x1b\\\x1b[?2026$p\x1b[18t\x1b[?uTUI_QUERY_END";
+        DWORD written;
+        if (!WriteFile(output, queries, (DWORD)strlen(queries), &written, nullptr)) return 31;
+        const char* expected = "\x1bP>|Vex\x1b\\\x1b]11;rgb:2828/2c2c/3434\x1b\\\x1b[?2026;2$y\x1b[8;5;40t\x1b[?0u";
+        char reply[128] = {};
+        DWORD total = 0;
+        while (total < strlen(expected)) {
+            DWORD length;
+            if (!ReadFile(input, reply + total, (DWORD)strlen(expected) - total, &length, nullptr) || !length) return 32;
+            total += length;
+        }
+        if (memcmp(reply, expected, strlen(expected))) return 33;
+        const char* success = "TUI_REPLIES_OK";
+        if (!WriteFile(output, success, (DWORD)strlen(success), &written, nullptr)) return 34;
+        Sleep(250);
+        return 0;
+    }
     if (!strcmp(scenario, "kitty-graphics")) {
         const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
         DWORD inputMode;
@@ -136,7 +158,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && !strcmp(argv[1], "tab-rename-layout")) return testTabRenameLayout();
     if (argc == 3 && !strcmp(argv[1], "--child")) return child(argv[2]);
     if (argc != 2) return 4;
-    if (strcmp(argv[1], "all") && strcmp(argv[1], "screen") && strcmp(argv[1], "history") && strcmp(argv[1], "alternate") && strcmp(argv[1], "color-scheme") && strcmp(argv[1], "kitty-graphics")) return 5;
+    if (strcmp(argv[1], "all") && strcmp(argv[1], "screen") && strcmp(argv[1], "history") && strcmp(argv[1], "alternate") && strcmp(argv[1], "color-scheme") && strcmp(argv[1], "kitty-graphics") && strcmp(argv[1], "tui-replies")) return 5;
     VexConptyApi api = {};
     if (api.load()) return 6;
     HANDLE inputRead = nullptr, inputWrite = nullptr, outputRead = nullptr, outputWrite = nullptr;
@@ -168,17 +190,36 @@ int main(int argc, char** argv) {
     free(attributes);
     DWORD exitCode = 14;
     if (created) {
-        if (!strcmp(argv[1], "color-scheme") || !strcmp(argv[1], "kitty-graphics")) {
+        if (!strcmp(argv[1], "color-scheme") || !strcmp(argv[1], "kitty-graphics") || !strcmp(argv[1], "tui-replies")) {
             // Let the child enable raw VT input before sending a host notification.
             Sleep(500);
-            const char* report = !strcmp(argv[1], "kitty-graphics") ? "\x1b_Gi=43;OK\x1b\\" : "\x1b[?997;1n";
-            DWORD written;
-            uint8_t encoded[1024];
-            const size_t encodedLength = !strcmp(argv[1], "kitty-graphics")
-                ? encodeConptyGraphicsReply(reinterpret_cast<const uint8_t*>(report), strlen(report), encoded, sizeof(encoded)) : 0;
-            if (!strcmp(argv[1], "kitty-graphics") && !encodedLength) return 29;
-            if (!WriteFile(inputWrite, encodedLength ? static_cast<const void*>(encoded) : report,
-                (DWORD)(encodedLength ? encodedLength : strlen(report)), &written, nullptr)) return 21;
+            if (!strcmp(argv[1], "tui-replies")) {
+                const char* replies[] = {
+                    "\x1bP>|Vex\x1b\\",
+                    "\x1b]11;rgb:2828/2c2c/3434\x1b\\",
+                    "\x1b[?2026;2$y",
+                    "\x1b[8;5;40t",
+                    "\x1b[?0u",
+                };
+                for (const char* item : replies) {
+                    const size_t itemLength = strlen(item);
+                    if (!needsConptyWin32ReplyEncoding(reinterpret_cast<const uint8_t*>(item), itemLength)) return 35;
+                    uint8_t encoded[1024];
+                    const size_t encodedLength = encodeConptyGraphicsReply(reinterpret_cast<const uint8_t*>(item), itemLength, encoded, sizeof(encoded));
+                    if (!encodedLength) return 36;
+                    DWORD written;
+                    if (!WriteFile(inputWrite, encoded, (DWORD)encodedLength, &written, nullptr)) return 37;
+                }
+            } else {
+                const char* report = !strcmp(argv[1], "kitty-graphics") ? "\x1b_Gi=43;OK\x1b\\" : "\x1b[?997;1n";
+                DWORD written;
+                uint8_t encoded[1024];
+                const size_t encodedLength = !strcmp(argv[1], "kitty-graphics")
+                    ? encodeConptyGraphicsReply(reinterpret_cast<const uint8_t*>(report), strlen(report), encoded, sizeof(encoded)) : 0;
+                if (!strcmp(argv[1], "kitty-graphics") && !encodedLength) return 29;
+                if (!WriteFile(inputWrite, encodedLength ? static_cast<const void*>(encoded) : report,
+                    (DWORD)(encodedLength ? encodedLength : strlen(report)), &written, nullptr)) return 21;
+            }
         }
         if (WaitForSingleObject(process.hProcess, 15000) != WAIT_OBJECT_0) {
             TerminateProcess(process.hProcess, 15);

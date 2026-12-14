@@ -2387,7 +2387,7 @@ test "density commands resize live grids without replacing sessions or terminal 
     defer app.deinit();
     defer platform.setUiDensity(.comfortable);
     // Fit a whole row in Comfortable that no longer fits with the Spacious margin.
-    app.onResize(.{ .width = 1120, .height = 704, .cell_width = 8, .cell_height = 16, .scale = 1 });
+    app.onResize(.{ .width = 1120, .height = 690, .cell_width = 8, .cell_height = 16, .scale = 1 });
     try std.testing.expect(app.health == .running);
     const session = app.activeSession().?;
     const identity = session.id;

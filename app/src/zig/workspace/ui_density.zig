@@ -9,12 +9,14 @@ pub const UiDensity = enum(u32) {
 
     /// Fixed breathing room between the terminal cells and the pane edges.
     pub const terminal_padding: f32 = 12;
+    pub const terminal_top_padding: f32 = 4;
+    pub const terminal_bottom_padding: f32 = 6;
 
     pub fn metrics(self: UiDensity) Metrics {
         return switch (self) {
-            .compact => .{ .pane_header_height = 28, .header_icon = 14, .header_action = 22, .header_inset = 12, .header_edge = 8, .header_title_size = 14.5, .pane_padding = terminal_padding, .workspace_padding = 0, .tab_inset = 8, .tab_max_width = 180, .pane_gap = 0 },
-            .comfortable => .{ .pane_header_height = 32, .header_icon = 14, .header_action = 22, .header_inset = 13, .header_edge = 8, .header_title_size = 14.5, .pane_padding = terminal_padding, .workspace_padding = 6, .tab_inset = 5, .tab_max_width = 200, .pane_gap = 6 },
-            .spacious => .{ .pane_header_height = 39, .header_icon = 15, .header_action = 23, .header_inset = 14, .header_edge = 9, .header_title_size = 15, .pane_padding = terminal_padding, .workspace_padding = 8, .tab_inset = 3, .tab_max_width = 220, .pane_gap = 6 },
+            .compact => .{ .pane_header_height = 28, .header_icon = 14, .header_action = 22, .header_inset = 12, .header_edge = 8, .header_title_size = 14.5, .pane_padding = terminal_padding, .pane_top_padding = terminal_top_padding, .pane_bottom_padding = terminal_bottom_padding, .workspace_padding = 0, .tab_inset = 8, .tab_max_width = 180, .pane_gap = 0 },
+            .comfortable => .{ .pane_header_height = 32, .header_icon = 14, .header_action = 22, .header_inset = 13, .header_edge = 8, .header_title_size = 14.5, .pane_padding = terminal_padding, .pane_top_padding = terminal_top_padding, .pane_bottom_padding = terminal_bottom_padding, .workspace_padding = 6, .tab_inset = 5, .tab_max_width = 200, .pane_gap = 6 },
+            .spacious => .{ .pane_header_height = 39, .header_icon = 15, .header_action = 23, .header_inset = 14, .header_edge = 9, .header_title_size = 15, .pane_padding = terminal_padding, .pane_top_padding = terminal_top_padding, .pane_bottom_padding = terminal_bottom_padding, .workspace_padding = 8, .tab_inset = 3, .tab_max_width = 220, .pane_gap = 6 },
         };
     }
 };
@@ -33,13 +35,15 @@ pub const Metrics = struct {
     /// Pane caption size in DIPs.
     header_title_size: f32,
     pane_padding: f32,
+    pane_top_padding: f32,
+    pane_bottom_padding: f32,
     workspace_padding: f32,
     tab_inset: f32,
     tab_max_width: f32,
 
     /// Top of the terminal content box after the pane header, rule gap and padding.
     pub fn terminalTop(self: Metrics) f32 {
-        return self.pane_header_height + 2 + self.pane_padding;
+        return self.pane_header_height + 2 + self.pane_top_padding;
     }
     /// Top of the action buttons relative to the pane, centered in the header rule's inner area.
     pub fn headerActionTop(self: Metrics) f32 {
@@ -50,7 +54,7 @@ pub const Metrics = struct {
         return self.pane_padding * 2;
     }
     pub fn verticalInset(self: Metrics) f32 {
-        return self.terminalTop() + self.pane_padding;
+        return self.terminalTop() + self.pane_bottom_padding;
     }
 };
 
@@ -58,9 +62,9 @@ test "density shares terminal padding and varies the space taken by chrome" {
     const compact = UiDensity.compact.metrics();
     const comfortable = UiDensity.comfortable.metrics();
     const spacious = UiDensity.spacious.metrics();
-    try std.testing.expectEqual(@as(f32, 46), comfortable.terminalTop());
+    try std.testing.expectEqual(@as(f32, 38), comfortable.terminalTop());
     try std.testing.expectEqual(@as(f32, 24), comfortable.horizontalInset());
-    try std.testing.expectEqual(@as(f32, 58), comfortable.verticalInset());
+    try std.testing.expectEqual(@as(f32, 44), comfortable.verticalInset());
     try std.testing.expectEqual(@as(f32, 6), comfortable.workspace_padding);
     try std.testing.expectEqual(compact.horizontalInset(), comfortable.horizontalInset());
     try std.testing.expect(compact.verticalInset() < comfortable.verticalInset());
@@ -70,8 +74,10 @@ test "density shares terminal padding and varies the space taken by chrome" {
     for (std.enums.values(UiDensity)) |value| {
         const metrics = value.metrics();
         try std.testing.expectEqual(@as(f32, 12), metrics.pane_padding);
+        try std.testing.expectEqual(@as(f32, 4), metrics.pane_top_padding);
+        try std.testing.expectEqual(@as(f32, 6), metrics.pane_bottom_padding);
         try std.testing.expectEqual(metrics.pane_padding * 2, metrics.horizontalInset());
-        try std.testing.expectEqual(metrics.terminalTop() + metrics.pane_padding, metrics.verticalInset());
+        try std.testing.expectEqual(metrics.terminalTop() + metrics.pane_bottom_padding, metrics.verticalInset());
     }
 }
 

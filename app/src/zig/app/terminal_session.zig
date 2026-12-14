@@ -235,6 +235,14 @@ pub const TerminalSession = struct {
             return error.SessionTransportFailed;
         };
     }
+    pub fn writePtyResponse(self: *TerminalSession, bytes: []const u8) !void {
+        if (self.state != .running) return error.SessionTransportFailed;
+        self.pty.writeResponse(bytes) catch |err| {
+            if (err != error.PtyReplyWriteFailed) return err;
+            self.stopAfterTransportFailure(29); // ERROR_WRITE_FAULT
+            return error.SessionTransportFailed;
+        };
+    }
     /// Inserts clipboard text without sending submit keys to clients lacking bracketed paste.
     pub fn paste(self: *TerminalSession, allocator: std.mem.Allocator, text: []const u8) !void {
         if (text.len == 0) return;
@@ -326,7 +334,7 @@ pub const TerminalSession = struct {
             const height_px: u64 = @as(u64, size.rows) * @as(u64, size.cell_height_px);
             const width_px: u64 = @as(u64, size.columns) * @as(u64, size.cell_width_px);
             const report = try std.fmt.bufPrint(&buffer, "\x1b[48;{d};{d};{d};{d}t", .{ size.rows, size.columns, height_px, width_px });
-            try self.writePty(report);
+            try self.writePtyResponse(report);
         }
     }
     /// Retained exited sessions keep a persistent header label after their transient notification is dismissed.

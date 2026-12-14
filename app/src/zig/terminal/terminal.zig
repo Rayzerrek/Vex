@@ -11,14 +11,20 @@ pub const TerminalTitle = title_mod.TerminalTitle;
 
 /// Rendered cell width comes from the public Ghostty API, never packed cell bits.
 pub const CellWidth = enum { narrow, wide, tail, head };
+/// SGR underline decoration style (CSI 4:x m).
+pub const UnderlineStyle = enum(u3) { none = 0, single = 1, double = 2, curly = 3, dotted = 4, dashed = 5 };
+/// Sentinel meaning "inherit underline color from the cell foreground".
+pub const no_underline_color: u32 = 0xffffffff;
 /// Parsed terminal text style; internal callers do not inspect C flags or color unions.
 pub const TextStyle = struct {
     foreground: u32,
     background: u32,
+    underline_color: u32 = no_underline_color,
+    underline: UnderlineStyle = .none,
     bold: bool = false,
     italic: bool = false,
-    underline: bool = false,
     strikethrough: bool = false,
+    overline: bool = false,
     invisible: bool = false,
 };
 /// Snapshot text is capped at 64 MiB; bounded offsets avoid pointer-sized fields in every cell.
@@ -883,6 +889,10 @@ pub const Terminal = struct {
     pub fn inBandResize(self: *const Terminal) !bool {
         return self.decMode(2048);
     }
+    /// True while DEC private mode 1007 (alternate scroll) is active.
+    pub fn alternateScroll(self: *const Terminal) !bool {
+        return self.decMode(1007);
+    }
     /// Resolves the highest-priority active mouse tracking mode from live DEC mode bits (1003 > 1002 > 1000 > 9).
     pub fn mouseTrackingMode(self: *const Terminal) !MouseTrackingMode {
         if (try self.decMode(1003)) return .any;
@@ -1231,6 +1241,7 @@ pub const Terminal = struct {
         // Unstyled, non-grapheme cells have no page-local style/grapheme references.
         // Share only these across rows, and discard the cache before the next snapshot.
         var plain_cache: CellCache = @splat(null);
+        var palette_cache: PaletteCache = .{};
         var row: usize = 0;
         while (self.api.render_state_row_iterator_next(self.row_iterator)) : (row += 1) {
             if (row >= rows) return error.InvalidTerminalRowCount;
@@ -1313,7 +1324,7 @@ pub const Terminal = struct {
                 var values = [_]?*anyopaque{ &wrap.wrap, &wrap.continuation, &wrap.hyperlink };
                 try check(self.api.row_get_multi(raw_row, fields.len, &fields, &values, null));
                 self.frame.row_wraps.items[row] = wrap;
-                try self.readRowCells(self.row_iterator, raw_row, raw_cells, self.row_cells, columns, foreground, background, &plain_cache, has_row_selection, row_selection, &self.frame.cells, &self.frame.utf8, row_utf8_start);
+                try self.readRowCells(self.render_state, self.row_iterator, raw_row, raw_cells, self.row_cells, columns, foreground, background, &plain_cache, &palette_cache, has_row_selection, row_selection, &self.frame.cells, &self.frame.utf8, row_utf8_start);
                 self.row_meta.appendAssumeCapacity(.{
                     .id = row_id,
                     .utf8_start = row_utf8_start,
@@ -1428,7 +1439,8 @@ pub const Terminal = struct {
                 break :blk true;
             };
             var plain_cache: CellCache = @splat(null);
-            try self.readRowCells(row_iterator, raw_row, raw_cells, self.guard_row_cells.?, columns, foreground, background, &plain_cache, has_row_selection, row_selection, &self.scroll_guard.cells, &self.scroll_guard.utf8, 0);
+            var palette_cache: Terminal.PaletteCache = .{};
+            try self.readRowCells(guard_state, row_iterator, raw_row, raw_cells, self.guard_row_cells.?, columns, foreground, background, &plain_cache, &palette_cache, has_row_selection, row_selection, &self.scroll_guard.cells, &self.scroll_guard.utf8, 0);
             found = true;
             break;
         }
@@ -1488,9 +1500,42 @@ pub const Terminal = struct {
     const CachedRowMeta = struct { id: c.GhosttyRenderStateRowId, utf8_start: usize, utf8_len: usize, wrap: RowWrap = .{} };
     const CachedStyle = struct { id: u16, style: TextStyle, inverse: bool, faint: bool };
     const StyleCache = [32]?CachedStyle;
+    const PaletteCache = struct {
+        loaded: bool = false,
+        colors: [256]c.GhosttyColorRgb = undefined,
+
+        fn resolve(self: *PaletteCache, api: *const binding.Api, render_state: c.GhosttyRenderState, color: c.GhosttyStyleColor) !u32 {
+            return switch (color.tag) {
+                c.GHOSTTY_STYLE_COLOR_NONE => no_underline_color,
+                c.GHOSTTY_STYLE_COLOR_RGB => packedRgb(color.value.rgb),
+                c.GHOSTTY_STYLE_COLOR_PALETTE => blk: {
+                    if (!self.loaded) {
+                        try check(api.render_state_get(render_state, c.GHOSTTY_RENDER_STATE_DATA_COLOR_PALETTE, &self.colors));
+                        self.loaded = true;
+                    }
+                    break :blk packedRgb(self.colors[color.value.palette]);
+                },
+                else => no_underline_color,
+            };
+        }
+    };
+
+    fn decodeUnderlineStyle(flags: c.GhosttyStyleFlags) UnderlineStyle {
+        const raw: u16 = (flags & c.GHOSTTY_STYLE_UNDERLINE_MASK) >> c.GHOSTTY_STYLE_UNDERLINE_SHIFT;
+        return switch (raw) {
+            c.GHOSTTY_SGR_UNDERLINE_NONE => .none,
+            c.GHOSTTY_SGR_UNDERLINE_SINGLE => .single,
+            c.GHOSTTY_SGR_UNDERLINE_DOUBLE => .double,
+            c.GHOSTTY_SGR_UNDERLINE_CURLY => .curly,
+            c.GHOSTTY_SGR_UNDERLINE_DOTTED => .dotted,
+            c.GHOSTTY_SGR_UNDERLINE_DASHED => .dashed,
+            else => .single,
+        };
+    }
 
     fn readRowCells(
         self: *Terminal,
+        render_state: c.GhosttyRenderState,
         row_iterator: c.GhosttyRenderStateRowIterator,
         raw_row: c.GhosttyRow,
         raw_cells: c.GhosttyCellsView,
@@ -1499,6 +1544,7 @@ pub const Terminal = struct {
         default_fg: c.GhosttyColorRgb,
         default_bg: c.GhosttyColorRgb,
         plain_cache: *CellCache,
+        palette_cache: *PaletteCache,
         has_row_selection: bool,
         row_selection: c.GhosttyRenderStateRowSelection,
         target_cells: *std.ArrayList(TerminalCell),
@@ -1522,6 +1568,7 @@ pub const Terminal = struct {
                 last_cell
             else
                 try self.readCachedCellFromRaw(
+                    render_state,
                     row_iterator,
                     row_cells,
                     &row_cells_loaded,
@@ -1534,6 +1581,7 @@ pub const Terminal = struct {
                     default_bg,
                     cache,
                     if (styled) &style_cache else null,
+                    palette_cache,
                     &has_last_raw,
                     &last_raw,
                     &last_cell,
@@ -1558,6 +1606,7 @@ pub const Terminal = struct {
     }
     fn readCachedCellFromRaw(
         self: *Terminal,
+        render_state: c.GhosttyRenderState,
         row_iterator: c.GhosttyRenderStateRowIterator,
         row_cells: c.GhosttyRenderStateRowCells,
         row_cells_loaded: *bool,
@@ -1570,6 +1619,7 @@ pub const Terminal = struct {
         default_bg: c.GhosttyColorRgb,
         cache: *CellCache,
         style_cache: ?*StyleCache,
+        palette_cache: *PaletteCache,
         has_last_raw: *bool,
         last_raw: *c.GhosttyCell,
         last_cell: *TerminalCell,
@@ -1620,7 +1670,7 @@ pub const Terminal = struct {
         const style: TextStyle = if (style_id != 0) blk: {
             try self.selectRowCell(row_iterator, row_cells, row_cells_loaded, column);
             selected_col = true;
-            break :blk try self.readCachedStyleWithId(row_cells, style_id, default_fg, default_bg, style_cache.?);
+            break :blk try self.readCachedStyleWithId(render_state, row_cells, style_id, default_fg, default_bg, style_cache.?, palette_cache);
         } else switch (tag) {
             c.GHOSTTY_CELL_CONTENT_CODEPOINT, c.GHOSTTY_CELL_CONTENT_CODEPOINT_GRAPHEME => .{
                 .foreground = packedRgb(default_fg),
@@ -1670,7 +1720,7 @@ pub const Terminal = struct {
         }
         return cell;
     }
-    fn readCell(self: *Terminal, row_cells: c.GhosttyRenderStateRowCells, target_utf8: *std.ArrayList(u8), raw: c.GhosttyCell, default_fg: c.GhosttyColorRgb, default_bg: c.GhosttyColorRgb, style_cache: ?*StyleCache) !TerminalCell {
+    fn readCell(self: *Terminal, render_state: c.GhosttyRenderState, row_cells: c.GhosttyRenderStateRowCells, target_utf8: *std.ArrayList(u8), raw: c.GhosttyCell, default_fg: c.GhosttyColorRgb, default_bg: c.GhosttyColorRgb, style_cache: ?*StyleCache, palette_cache: *PaletteCache) !TerminalCell {
         var wide: c.GhosttyCellWide = undefined;
         try check(self.api.cell_get(raw, c.GHOSTTY_CELL_DATA_WIDE, &wide));
         const width: CellWidth = switch (wide) {
@@ -1681,7 +1731,7 @@ pub const Terminal = struct {
             else => return error.InvalidTerminalCellWidth,
         };
         const style = if (style_cache) |cache|
-            try self.readCachedStyle(row_cells, raw, default_fg, default_bg, cache)
+            try self.readCachedStyle(render_state, row_cells, raw, default_fg, default_bg, cache, palette_cache)
         else
             try self.readUnstyledCellStyle(row_cells, default_fg, default_bg);
         return self.readGraphemeCellText(row_cells, target_utf8, width, style);
@@ -1710,12 +1760,12 @@ pub const Terminal = struct {
         try target_utf8.appendSlice(self.allocator, bytes);
         return .{ .width = width, .style = style, .text_start = @intCast(start), .text_length = @intCast(bytes.len) };
     }
-    fn readCachedStyle(self: *Terminal, row_cells: c.GhosttyRenderStateRowCells, raw: c.GhosttyCell, default_fg: c.GhosttyColorRgb, default_bg: c.GhosttyColorRgb, cache: *StyleCache) !TextStyle {
+    fn readCachedStyle(self: *Terminal, render_state: c.GhosttyRenderState, row_cells: c.GhosttyRenderStateRowCells, raw: c.GhosttyCell, default_fg: c.GhosttyColorRgb, default_bg: c.GhosttyColorRgb, cache: *StyleCache, palette_cache: *PaletteCache) !TextStyle {
         var id: u16 = 0;
         try check(self.api.cell_get(raw, c.GHOSTTY_CELL_DATA_STYLE_ID, &id));
-        return self.readCachedStyleWithId(row_cells, id, default_fg, default_bg, cache);
+        return self.readCachedStyleWithId(render_state, row_cells, id, default_fg, default_bg, cache, palette_cache);
     }
-    fn readCachedStyleWithId(self: *Terminal, row_cells: c.GhosttyRenderStateRowCells, id: u16, default_fg: c.GhosttyColorRgb, default_bg: c.GhosttyColorRgb, cache: *StyleCache) !TextStyle {
+    fn readCachedStyleWithId(self: *Terminal, render_state: c.GhosttyRenderState, row_cells: c.GhosttyRenderStateRowCells, id: u16, default_fg: c.GhosttyColorRgb, default_bg: c.GhosttyColorRgb, cache: *StyleCache, palette_cache: *PaletteCache) !TextStyle {
         const slot = &cache[id % cache.len];
         if (slot.* == null or slot.*.?.id != id) {
             var foreground = default_fg;
@@ -1728,10 +1778,12 @@ pub const Terminal = struct {
                 .style = .{
                     .foreground = packedRgb(foreground),
                     .background = 0,
+                    .underline_color = try palette_cache.resolve(self.api, render_state, style.underline_color),
+                    .underline = Terminal.decodeUnderlineStyle(style.flags),
                     .bold = (style.flags & c.GHOSTTY_STYLE_FLAG_BOLD) != 0,
                     .italic = (style.flags & c.GHOSTTY_STYLE_FLAG_ITALIC) != 0,
-                    .underline = (style.flags & c.GHOSTTY_STYLE_UNDERLINE_MASK) != 0,
                     .strikethrough = (style.flags & c.GHOSTTY_STYLE_FLAG_STRIKETHROUGH) != 0,
+                    .overline = (style.flags & c.GHOSTTY_STYLE_FLAG_OVERLINE) != 0,
                     .invisible = (style.flags & c.GHOSTTY_STYLE_FLAG_INVISIBLE) != 0,
                 },
                 .inverse = (style.flags & c.GHOSTTY_STYLE_FLAG_INVERSE) != 0,
@@ -1810,6 +1862,9 @@ pub const Terminal = struct {
         try check(self.api.terminal_set(self.handle, c.GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE, &cursor_style));
         try check(self.api.terminal_set(self.handle, c.GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK, &cursor_blink));
         try check(self.api.terminal_set(self.handle, c.GHOSTTY_TERMINAL_OPT_RESIZE_PULL_SCROLLBACK, &pull_scrollback));
+        var alt_scroll: c.GhosttyTerminalModeConfig = .{ .mode = c.ghostty_mode_new(1007, false), .value = true };
+        try check(self.api.terminal_set(self.handle, c.GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &alt_scroll));
+        try check(self.api.terminal_set(self.handle, c.GHOSTTY_TERMINAL_OPT_MODE, &alt_scroll));
         const bell_callback: c.GhosttyTerminalBellFn = terminalBell;
         try check(self.api.terminal_set(self.handle, c.GHOSTTY_TERMINAL_OPT_BELL, @ptrCast(bell_callback)));
         const title_callback: c.GhosttyTerminalTitleChangedFn = titleChanged;
@@ -2418,7 +2473,7 @@ test "cell caches match full public API decoding across pages, graphemes, colors
     defer terminal.deinit();
     try terminal.resize(100, 70, 900, 1190);
     const Compare = struct {
-        fn readStyle(self: *Terminal, default_fg: c.GhosttyColorRgb, default_bg: c.GhosttyColorRgb) !TextStyle {
+        fn readStyle(self: *Terminal, render_state: c.GhosttyRenderState, default_fg: c.GhosttyColorRgb, default_bg: c.GhosttyColorRgb, palette_cache: *Terminal.PaletteCache) !TextStyle {
             var foreground = default_fg;
             var background = default_bg;
             const fg = self.api.render_state_row_cells_get(self.row_cells, c.GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR, &foreground);
@@ -2436,15 +2491,18 @@ test "cell caches match full public API decoding across pages, graphemes, colors
             return .{
                 .foreground = packedRgb(foreground),
                 .background = packedRgb(background),
+                .underline_color = try palette_cache.resolve(self.api, render_state, style.underline_color),
+                .underline = Terminal.decodeUnderlineStyle(style.flags),
                 .bold = (style.flags & c.GHOSTTY_STYLE_FLAG_BOLD) != 0,
                 .italic = (style.flags & c.GHOSTTY_STYLE_FLAG_ITALIC) != 0,
-                .underline = (style.flags & c.GHOSTTY_STYLE_UNDERLINE_MASK) != 0,
                 .strikethrough = (style.flags & c.GHOSTTY_STYLE_FLAG_STRIKETHROUGH) != 0,
+                .overline = (style.flags & c.GHOSTTY_STYLE_FLAG_OVERLINE) != 0,
                 .invisible = (style.flags & c.GHOSTTY_STYLE_FLAG_INVISIBLE) != 0,
             };
         }
         fn snapshot(owner: *Terminal) !void {
             const frame = try owner.readFrame();
+            var palette_cache: Terminal.PaletteCache = .{};
             var foreground: c.GhosttyColorRgb = undefined;
             var background: c.GhosttyColorRgb = undefined;
             try owner.getRender(c.GHOSTTY_RENDER_STATE_DATA_COLOR_FOREGROUND, &foreground);
@@ -2460,8 +2518,8 @@ test "cell caches match full public API decoding across pages, graphemes, colors
                     try check(owner.api.render_state_row_cells_get(owner.row_cells, c.GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &raw));
                     const cached = frame.cells.items[index];
                     // Force the original full-style decoder as an independent oracle.
-                    var uncached = try owner.readCell(owner.row_cells, &owner.frame.utf8, raw, foreground, background, null);
-                    uncached.style = try readStyle(owner, foreground, background);
+                    var uncached = try owner.readCell(owner.render_state, owner.row_cells, &owner.frame.utf8, raw, foreground, background, null, &palette_cache);
+                    uncached.style = try readStyle(owner, owner.render_state, foreground, background, &palette_cache);
                     try std.testing.expectEqual(cached.width, uncached.width);
                     try std.testing.expectEqualDeep(cached.style, uncached.style);
                     try std.testing.expectEqualStrings(frame.cellText(cached), frame.cellText(uncached));
@@ -2489,7 +2547,7 @@ test "cell caches match full public API decoding across pages, graphemes, colors
             "\x1b[32;3;4;7;9mAAAA ë é ë 界界 👨‍💻\x1b[0m\x1b[48;2;1;2;3m\x1b[K\x1b[0m\r\n");
     }
     try Compare.snapshot(&terminal);
-    try terminal.feedOutput("\x1b[H\x1b[35mBBBB\x1b[0m\x1b]4;1;rgb:00/ff/00\x1b\\");
+    try terminal.feedOutput("\x1b[H\x1b[4:3;58;5;1;53mUNDER\x1b[0m\x1b[35mBBBB\x1b[0m\x1b]4;1;rgb:00/ff/00\x1b\\");
     try Compare.snapshot(&terminal);
     try terminal.resize(60, 30, 540, 510);
     try Compare.snapshot(&terminal);

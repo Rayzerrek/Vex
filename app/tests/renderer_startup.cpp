@@ -172,9 +172,9 @@ int testTerminalTextTiles(WindowsRenderer& renderer, ID2D1Factory* d2d) {
         // A cold procedural shade leaves a translucent brush. Text must restore its own mask opacity.
         // Keep the shade outside the viewport so cache-replay pixels remain directly comparable.
         const uint8_t shade[] = { 0xe2, 0x96, (uint8_t)(0x91 + frame) };
-        const HRESULT seed = (HRESULT)vex_draw_run(200, 0, 1, shade, sizeof(shade), 0xffffff, 0, 0);
+        const HRESULT seed = (HRESULT)vex_draw_run(200, 0, 1, shade, sizeof(shade), 0xffffff, 0, 0xffffff, 0);
         uint8_t text[columns]; memset(text, '=', sizeof(text));
-        const HRESULT draw = (HRESULT)vex_draw_run(0, 0, columns, text, sizeof(text), 0xffffff, 0, 0);
+        const HRESULT draw = (HRESULT)vex_draw_run(0, 0, columns, text, sizeof(text), 0xffffff, 0, 0xffffff, 0);
         vex_end_pane();
         const HRESULT end = renderer.endFrame(pixels, viewportWidth * 4);
         if (FAILED(seed) || FAILED(draw) || FAILED(end)) { failure = 35; break; }

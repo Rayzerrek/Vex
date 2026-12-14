@@ -1273,6 +1273,29 @@ test "Kitty D3D12 WARP renders alpha and reuses textures until their generation 
     try std.testing.expectEqual(std.process.Child.Term{ .Exited = 0 }, output.term);
 }
 
+test "bundled ConPTY forwards TUI protocol replies including DCS, OSC, DECRPM, XTWINOPS and Kitty" {
+    const allocator = std.testing.allocator;
+    const directory = try std.fs.selfExeDirPathAlloc(allocator);
+    defer allocator.free(directory);
+    const fixture = try std.fs.path.join(allocator, &.{ directory, "vex-conpty-fixture.exe" });
+    defer allocator.free(fixture);
+    const output = try std.process.Child.run(.{ .allocator = allocator, .argv = &.{ fixture, "tui-replies" }, .max_output_bytes = 64 * 1024 });
+    defer allocator.free(output.stdout);
+    defer allocator.free(output.stderr);
+    try std.testing.expectEqual(std.process.Child.Term{ .Exited = 0 }, output.term);
+    try std.testing.expect(std.mem.indexOf(u8, output.stdout, "TUI_REPLIES_OK") != null);
+
+    const api = try binding.Api.load();
+    var terminal = try Terminal.init(allocator, &api);
+    defer terminal.deinit();
+    try terminal.resize(40, 5, 8, 16);
+    var reply: StatusReplyLog = .{};
+    defer reply.bytes.deinit(allocator);
+    try terminal.attachResponseSink(.{ .context = &reply, .write = StatusReplyLog.write });
+    try terminal.feedOutput("\x1b[>q\x1b]11;?\x1b\\\x1b[?2026$p\x1b[18t\x1b[?u");
+    try std.testing.expectEqualStrings("\x1bP>|Vex\x1b\\\x1b]11;rgb:2828/2c2c/3434\x1b\\\x1b[?2026;2$y\x1b[8;5;40t\x1b[?0u", reply.bytes.items);
+}
+
 test "bundled ConPTY forwards Kitty graphics to the image snapshot" {
     const allocator = std.testing.allocator;
     const directory = try std.fs.selfExeDirPathAlloc(allocator);
@@ -1539,4 +1562,48 @@ test "XTVERSION, XTWINOPS size reports, and OSC 22 mouse shapes reflect terminal
     try std.testing.expectEqual(Terminal.PointerMouseShape.pointer, try terminal.mouseShape());
     try terminal.feedOutput("\x1b]22;\x07");
     try std.testing.expectEqual(Terminal.PointerMouseShape.text, try terminal.mouseShape());
+}
+
+test "SGR underline styles, underline colors and overline decode into terminal frames" {
+    const api = try binding.Api.load();
+    var terminal = try Terminal.init(std.testing.allocator, &api);
+    defer terminal.deinit();
+    try terminal.resize(40, 4, 8, 16);
+    try terminal.feedOutput(
+        "\x1b[4:1m1\x1b[4:2m2\x1b[4:3m3\x1b[4:4m4\x1b[4:5m5\x1b[4:0m0" ++
+            "\x1b[58;2;255;128;64;4:3mR\x1b[58;5;1mP\x1b[59mD\x1b[53mO\x1b[55mN",
+    );
+    const frame = try terminal.readFrame();
+    try std.testing.expectEqual(terminal_mod.UnderlineStyle.single, frame.cells.items[0].style.underline);
+    try std.testing.expectEqual(terminal_mod.UnderlineStyle.double, frame.cells.items[1].style.underline);
+    try std.testing.expectEqual(terminal_mod.UnderlineStyle.curly, frame.cells.items[2].style.underline);
+    try std.testing.expectEqual(terminal_mod.UnderlineStyle.dotted, frame.cells.items[3].style.underline);
+    try std.testing.expectEqual(terminal_mod.UnderlineStyle.dashed, frame.cells.items[4].style.underline);
+    try std.testing.expectEqual(terminal_mod.UnderlineStyle.none, frame.cells.items[5].style.underline);
+    try std.testing.expectEqual(@as(u32, 0xff8040), frame.cells.items[6].style.underline_color);
+    try std.testing.expectEqual(terminal_mod.UnderlineStyle.curly, frame.cells.items[6].style.underline);
+    try std.testing.expectEqual(@as(u32, 0xff5a5a), frame.cells.items[7].style.underline_color);
+    try std.testing.expectEqual(terminal_mod.no_underline_color, frame.cells.items[8].style.underline_color);
+    try std.testing.expect(frame.cells.items[9].style.overline);
+    try std.testing.expect(!frame.cells.items[10].style.overline);
+}
+
+test "DEC 1007 alternate scroll mode defaults on, toggles cleanly and tracks DECCKM arrow encoding" {
+    const api = try binding.Api.load();
+    var terminal = try Terminal.init(std.testing.allocator, &api);
+    defer terminal.deinit();
+    try std.testing.expect(try terminal.alternateScroll());
+    try terminal.feedOutput("\x1b[?1007l");
+    try std.testing.expect(!try terminal.alternateScroll());
+    try terminal.feedOutput("\x1b[?1007h");
+    try std.testing.expect(try terminal.alternateScroll());
+
+    try terminal.feedOutput("\x1b[?1049h");
+    try std.testing.expect(try terminal.isAlternateScreen());
+    var key_buf: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("\x1b[A", (try terminal.encodeKey(0x26, 0, &key_buf)).?);
+    try std.testing.expectEqualStrings("\x1b[B", (try terminal.encodeKey(0x28, 0, &key_buf)).?);
+    try terminal.feedOutput("\x1b[?1h");
+    try std.testing.expectEqualStrings("\x1bOA", (try terminal.encodeKey(0x26, 0, &key_buf)).?);
+    try std.testing.expectEqualStrings("\x1bOB", (try terminal.encodeKey(0x28, 0, &key_buf)).?);
 }

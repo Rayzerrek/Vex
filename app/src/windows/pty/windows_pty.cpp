@@ -398,7 +398,7 @@ extern "C" int vex_pty_write(VexPty* session, const uint8_t* bytes, size_t lengt
     return queuePtyInput(session, bytes, length, false);
 }
 extern "C" int vex_pty_write_response(VexPty* session, const uint8_t* bytes, size_t length) {
-    if (bytes && length >= 3 && bytes[0] == 0x1b && bytes[1] == '_' && bytes[2] == 'G') {
+    if (needsConptyWin32ReplyEncoding(bytes, length)) {
         uint8_t encoded[64 * 1024];
         const size_t count = encodeConptyGraphicsReply(bytes, length, encoded, sizeof(encoded));
         if (!count) return ERROR_INVALID_DATA;

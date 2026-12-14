@@ -46,28 +46,25 @@ pub const WindowMetrics = struct {
         const style = self.ui_density.metrics();
         return .{
             .columns = @intFromFloat(std.math.clamp(@floor((bounds.width - style.horizontalInset()) / self.cell_width), 2, 1000)),
-            .rows = @intFromFloat(std.math.clamp(@floor((bounds.height - self.gridTop() - style.pane_padding) / self.cell_height), 1, 1000)),
+            .rows = @intFromFloat(std.math.clamp(@floor((bounds.height - self.gridTop() - style.pane_bottom_padding) / self.cell_height), 1, 1000)),
             .cell_width_px = @intFromFloat(std.math.clamp(@round(self.cell_width * self.scale), 1, 65536)),
             .cell_height_px = @intFromFloat(std.math.clamp(@round(self.cell_height * self.scale), 1, 65536)),
         };
     }
     pub fn gridTop(self: WindowMetrics) f32 {
-        return if (self.single_pane) self.ui_density.metrics().pane_padding else self.ui_density.metrics().terminalTop();
+        const style = self.ui_density.metrics();
+        return if (self.single_pane) style.pane_top_padding else style.terminalTop();
     }
 
-    /// Center the integral grid within the padded area. The pane header, when
-    /// present, is outside that area.
+    /// Horizontally center the integral grid while keeping a fixed top inset;
+    /// any sub-row remainder stays at the bottom so TUIs start flush below the top margin.
     pub fn terminalGrid(self: WindowMetrics, bounds: panes.PaneRect) !panes.PaneRect {
         const size = try self.terminalSize(bounds);
-        const style = self.ui_density.metrics();
         const width = @as(f32, @floatFromInt(size.columns)) * self.cell_width;
         const height = @as(f32, @floatFromInt(size.rows)) * self.cell_height;
-        // Rows are clamped to at least one, so a tiny pane can have no slack at all.
-        const top = self.gridTop();
-        const spare = @max(0, bounds.height - top - style.pane_padding - height);
         return .{
             .x = bounds.x + @max(0, (bounds.width - width) / 2),
-            .y = bounds.y + top + spare / 2,
+            .y = bounds.y + self.gridTop(),
             .width = width,
             .height = height,
         };
@@ -237,6 +234,10 @@ pub const PtyOwner = struct {
         if (result == c.VEX_PTY_INPUT_FULL) return error.PtyInputFull;
         if (result == c.VEX_PTY_OUT_OF_MEMORY) return error.OutOfMemory;
         if (result != 0) return error.PtyWriteFailed;
+    }
+    /// Queue a protocol reply through ConPTY without consuming user-input quota.
+    pub fn writeResponse(self: *const PtyOwner, bytes: []const u8) !void {
+        return writeReply(self.handle orelse return error.PtyReplyWriteFailed, bytes);
     }
     /// Resize the process before publishing new emulator geometry.
     pub fn resize(self: *const PtyOwner, size: TerminalSize) !void {
@@ -1254,8 +1255,9 @@ fn blockCursorRun(frame: *const terminal.TerminalFrame, hovered_link: ?HoveredLi
     var style = cell.style;
     style.background = theme.cursor;
     style.foreground = theme.background;
+    if (style.underline_color == theme.cursor) style.underline_color = terminal.no_underline_color;
     if (hovered_link) |link| {
-        if (cell.width != .head and link.contains(cursor.row, cursor.column)) style.underline = true;
+        if (cell.width != .head and link.contains(cursor.row, cursor.column) and style.underline == .none) style.underline = .single;
     }
     return .{ .cells = if (cell.width == .wide) 2 else 1, .text = frame.cellText(cell), .style = style };
 }
@@ -1336,6 +1338,9 @@ const AppearanceCorrection = struct {
         var result = style;
         result.foreground = self.map(style.foreground);
         result.background = self.map(style.background);
+        if (style.underline_color != terminal.no_underline_color) {
+            result.underline_color = self.map(style.underline_color);
+        }
         return result;
     }
 };
@@ -1364,7 +1369,7 @@ fn drawTerminalBackgrounds(frame: *const terminal.TerminalFrame, theme: terminal
                 surfaceStyle(cell, appearance).background;
             if (bg == theme.background) {
                 if (run_cells != 0) {
-                    if (c.vex_draw_run(@intCast(start), @intCast(row), @intCast(run_cells), null, 0, 0, run_bg, 0) != 0) return error.NativeTextRenderingFailed;
+                    if (c.vex_draw_run(@intCast(start), @intCast(row), @intCast(run_cells), null, 0, 0, run_bg, terminal.no_underline_color, 0) != 0) return error.NativeTextRenderingFailed;
                     run_cells = 0;
                 }
                 continue;
@@ -1376,14 +1381,14 @@ fn drawTerminalBackgrounds(frame: *const terminal.TerminalFrame, theme: terminal
             } else if (bg == run_bg and start + run_cells == column) {
                 run_cells += width;
             } else {
-                if (c.vex_draw_run(@intCast(start), @intCast(row), @intCast(run_cells), null, 0, 0, run_bg, 0) != 0) return error.NativeTextRenderingFailed;
+                if (c.vex_draw_run(@intCast(start), @intCast(row), @intCast(run_cells), null, 0, 0, run_bg, terminal.no_underline_color, 0) != 0) return error.NativeTextRenderingFailed;
                 start = column;
                 run_cells = width;
                 run_bg = bg;
             }
         }
         if (run_cells != 0) {
-            if (c.vex_draw_run(@intCast(start), @intCast(row), @intCast(run_cells), null, 0, 0, run_bg, 0) != 0) return error.NativeTextRenderingFailed;
+            if (c.vex_draw_run(@intCast(start), @intCast(row), @intCast(run_cells), null, 0, 0, run_bg, terminal.no_underline_color, 0) != 0) return error.NativeTextRenderingFailed;
         }
     }
 }
@@ -1411,12 +1416,13 @@ fn drawTerminalCells(frame: *const terminal.TerminalFrame, hovered_link: ?Hovere
             const text = frame.cellText(cell);
             const in_link = if (row_link) |link| column >= link.start and column <= link.end and cell.width != .head else false;
             var cell_style = surfaceStyle(cell, appearance);
-            if (in_link) {
-                cell_style.underline = true;
+            if (in_link and cell_style.underline == .none) {
+                cell_style.underline = .single;
             }
             if (cell.selected) {
                 cell_style.background = theme.selection_background;
                 cell_style.foreground = if (theme.is_dark) 0xffffff else 0x111318;
+                cell_style.underline_color = terminal.no_underline_color;
             } else if (!cell_style.invisible and !isBlockGraphic(text)) {
                 if (cell_style.foreground != cached_fg or cell_style.background != cached_bg) {
                     cached_fg = cell_style.foreground;
@@ -1424,6 +1430,9 @@ fn drawTerminalCells(frame: *const terminal.TerminalFrame, hovered_link: ?Hovere
                     cached_corrected_fg = contrast_cache.get(cached_fg, cached_bg);
                 }
                 cell_style.foreground = cached_corrected_fg;
+                if (cell_style.underline_color != terminal.no_underline_color) {
+                    cell_style.underline_color = contrast_cache.get(cell_style.underline_color, cached_bg);
+                }
             }
             const ascii = cell.width == .narrow and (text.len == 0 or (text.len == 1 and text[0] >= 32 and text[0] <= 126));
             // A cursor inside an operator must address its own cell, including a block-cursor redraw.
@@ -1494,7 +1503,7 @@ test "block cursor overlay preserves wide text and decorations without inheritin
     const run = blockCursorRun(frame, link, theme) orelse return error.MissingBlockCursor;
     try std.testing.expectEqual(@as(usize, 2), run.cells);
     try std.testing.expectEqualStrings("界", run.text);
-    try std.testing.expect(run.style.bold and run.style.italic and run.style.underline and run.style.strikethrough);
+    try std.testing.expect(run.style.bold and run.style.italic and run.style.underline == .single and run.style.strikethrough);
     try std.testing.expectEqual(theme.cursor, run.style.background);
     try std.testing.expectEqual(theme.background, run.style.foreground);
     emulator.frame.cursor.column = 1;
@@ -1628,24 +1637,36 @@ fn oklabToSrgb(l_val: f32, a_val: f32, b_val: f32) u32 {
     return (linearChannelToSrgb(r) << 16) | (linearChannelToSrgb(g) << 8) | linearChannelToSrgb(b);
 }
 
+fn packRunFlags(style: terminal.TextStyle) u32 {
+    return @as(u32, @intFromBool(style.bold)) |
+        (@as(u32, @intFromBool(style.italic)) << 1) |
+        (@as(u32, @intFromEnum(style.underline)) << 2) |
+        (@as(u32, @intFromBool(style.strikethrough)) << 5) |
+        (@as(u32, @intFromBool(style.invisible)) << 6) |
+        (@as(u32, @intFromBool(style.overline)) << 7);
+}
+
+fn emitTerminalRun(column: usize, row: usize, cells: usize, text: []const u8, style: terminal.TextStyle) !void {
+    const underline_color = if (style.underline_color == terminal.no_underline_color) style.foreground else style.underline_color;
+    if (c.vex_draw_run(@intCast(column), @intCast(row), @intCast(cells), text.ptr, text.len, style.foreground, style.background, underline_color, packRunFlags(style)) != 0) {
+        return error.NativeTextRenderingFailed;
+    }
+}
+
 fn drawTextRun(column: usize, row: usize, cells: usize, text: []const u8, style: terminal.TextStyle) !void {
     if (cells == 0 or style.invisible) return;
-    if (!style.underline and !style.strikethrough) {
+    if (style.underline == .none and !style.strikethrough and !style.overline) {
         if (std.mem.indexOfNonePos(u8, text, 0, " ") == null) return;
     }
-    const flags = @as(u32, @intFromBool(style.bold)) | (@as(u32, @intFromBool(style.italic)) << 1) |
-        (@as(u32, @intFromBool(style.underline)) << 2) | (@as(u32, @intFromBool(style.strikethrough)) << 3) | (@as(u32, @intFromBool(style.invisible)) << 4);
-    if (c.vex_draw_run(@intCast(column), @intCast(row), @intCast(cells), text.ptr, text.len, style.foreground, style.background, flags) != 0) return error.NativeTextRenderingFailed;
+    try emitTerminalRun(column, row, cells, text, style);
 }
 
 fn drawRun(column: usize, row: usize, cells: usize, text: []const u8, style: terminal.TextStyle, default_bg: u32) !void {
     if (cells == 0) return;
-    if (style.background == default_bg and !style.underline and !style.strikethrough) {
+    if (style.background == default_bg and style.underline == .none and !style.strikethrough and !style.overline) {
         if (std.mem.indexOfNonePos(u8, text, 0, " ") == null) return;
     }
-    const flags = @as(u32, @intFromBool(style.bold)) | (@as(u32, @intFromBool(style.italic)) << 1) |
-        (@as(u32, @intFromBool(style.underline)) << 2) | (@as(u32, @intFromBool(style.strikethrough)) << 3) | (@as(u32, @intFromBool(style.invisible)) << 4);
-    if (c.vex_draw_run(@intCast(column), @intCast(row), @intCast(cells), text.ptr, text.len, style.foreground, style.background, flags) != 0) return error.NativeTextRenderingFailed;
+    try emitTerminalRun(column, row, cells, text, style);
 }
 
 test "native status bridge carries bounded UTF-8 detail only for synchronous presentation" {
@@ -1723,9 +1744,9 @@ test "split grid sizes and mouse coordinates share padded bounds at mixed DPI" {
         const top = grid.y - (bounds.y + style.pane_header_height + 2);
         const bottom = bounds.y + bounds.height - (grid.y + grid.height);
         try std.testing.expectApproxEqAbs(left, right, 0.001);
-        try std.testing.expectApproxEqAbs(top, bottom, 0.001);
+        try std.testing.expectApproxEqAbs(style.pane_top_padding, top, 0.001);
         try std.testing.expect(left >= 12);
-        try std.testing.expect(top >= 12);
+        try std.testing.expect(bottom >= style.pane_bottom_padding - 0.001);
         const origin = (try metrics.viewportPoint(bounds, grid.x, grid.y, false)).?;
         try std.testing.expectEqual(@as(u16, 0), origin.column);
         try std.testing.expectEqual(@as(u16, 0), origin.row);
@@ -1742,7 +1763,7 @@ test "split grid sizes and mouse coordinates share padded bounds at mixed DPI" {
     }
 }
 
-test "terminal grids center spare space between padded edges with and without a header" {
+test "terminal grids keep a fixed top inset with and without a header while centering horizontally" {
     const bounds: panes.PaneRect = .{ .x = 0, .y = 0, .width = 953, .height = 1000 };
     const split: WindowMetrics = .{ .width = 953, .height = 1000, .cell_width = 10, .cell_height = 18, .scale = 1, .ui_density = .compact };
     var single = split;
@@ -1753,15 +1774,15 @@ test "terminal grids center spare space between padded edges with and without a 
     const top = grid.y - (bounds.y + 30);
     const bottom = bounds.y + bounds.height - (grid.y + grid.height);
     try std.testing.expectApproxEqAbs(left, right, 0.001);
-    // The split has 10 DIP left after reserving 30 for the header, 24 for padding and 936 for rows.
-    try std.testing.expectApproxEqAbs(@as(f32, 17), top, 0.001);
-    try std.testing.expectApproxEqAbs(top, bottom, 0.001);
+    // Split has 30 for header + 4 top padding + 53*18 (954) rows = 988, leaving 12 at bottom.
+    try std.testing.expectApproxEqAbs(@as(f32, 4), top, 0.001);
+    try std.testing.expectApproxEqAbs(@as(f32, 12), bottom, 0.001);
     const single_grid = try single.terminalGrid(bounds);
-    try std.testing.expectApproxEqAbs(@as(f32, 14), single_grid.y, 0.001);
-    try std.testing.expectApproxEqAbs(single_grid.y, bounds.height - single_grid.y - single_grid.height, 0.001);
-    // An exact fit still leaves the full padding on all sides.
-    const flush = try split.terminalGrid(.{ .x = 0, .y = 0, .width = 924, .height = 954 });
-    try std.testing.expectEqual(panes.PaneRect{ .x = 12, .y = 42, .width = 900, .height = 900 }, flush);
+    try std.testing.expectApproxEqAbs(@as(f32, 4), single_grid.y, 0.001);
+    try std.testing.expectApproxEqAbs(@as(f32, 6), bounds.height - single_grid.y - single_grid.height, 0.001);
+    // An exact fit leaves the top and bottom insets intact.
+    const flush = try split.terminalGrid(.{ .x = 0, .y = 0, .width = 924, .height = 940 });
+    try std.testing.expectEqual(panes.PaneRect{ .x = 12, .y = 34, .width = 900, .height = 900 }, flush);
 }
 
 test "viewportPoint rejects header clicks unless clamping and maps DIPs to grid cells and scaled pixels" {
@@ -1769,19 +1790,19 @@ test "viewportPoint rejects header clicks unless clamping and maps DIPs to grid 
     const bounds: panes.PaneRect = .{ .x = 10, .y = 50, .width = 332, .height = 228 };
     // Header clicks (y < grid.y) do not start a viewport selection.
     try std.testing.expectEqual(@as(?ViewportPoint, null), try metrics.viewportPoint(bounds, 24, 62, false));
-    // The grid starts at (24, 101); choose a point in the third column and row.
-    const inside = (try metrics.viewportPoint(bounds, 44, 139, false)).?;
+    // The grid starts at (24, 88); choose a point in the third column and row.
+    const inside = (try metrics.viewportPoint(bounds, 44, 126, false)).?;
     try std.testing.expectEqual(@as(u16, 2), inside.column);
     try std.testing.expectEqual(@as(u16, 2), inside.row);
     try std.testing.expectApproxEqAbs(@as(f64, 30.0), inside.x_px, 0.01);
     try std.testing.expectApproxEqAbs(@as(f64, 57.0), inside.y_px, 0.01);
     // The right padding is outside the cells; clicking it never selects text.
-    try std.testing.expectEqual(@as(?ViewportPoint, null), try metrics.viewportPoint(bounds, 340, 127.75, false));
+    try std.testing.expectEqual(@as(?ViewportPoint, null), try metrics.viewportPoint(bounds, 340, 126, false));
     try std.testing.expectEqual(@as(u16, 38), (try metrics.terminalSize(bounds)).columns);
-    // Dragging outside clamps to the boundary cells.
+    // Dragging outside clamps to the boundary cells (11 rows -> last row 10).
     const clamped = (try metrics.viewportPoint(bounds, -50, 900, true)).?;
     try std.testing.expectEqual(@as(u16, 0), clamped.column);
-    try std.testing.expectEqual(@as(u16, 9), clamped.row);
+    try std.testing.expectEqual(@as(u16, 10), clamped.row);
 }
 
 test "ScrollbarGeometry computes thumb travel, right-edge hit zone, and drag target offsets" {

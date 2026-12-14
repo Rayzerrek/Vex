@@ -35,7 +35,7 @@ pub fn paintWorkspace(self: *TerminalApplication) !void {
     for (self.placements.items, 0..) |final_placement, placement_index| {
         const placement: panes.PanePlacement = .{ .id = final_placement.id, .bounds = self.layout_motion.bounds(final_placement, placement_index, paint_now, motion_enabled) };
         if (self.overlay == .tab_peek) break;
-        if (placement.bounds.width < 14 or placement.bounds.height < metrics.gridTop() + self.settings.ui_density.metrics().pane_padding + 2) continue;
+        if (placement.bounds.width < 14 or placement.bounds.height < metrics.gridTop() + self.settings.ui_density.metrics().pane_bottom_padding + 2) continue;
         const grid = try metrics.terminalGrid(placement.bounds);
         const session = self.findSession(placement.id) orelse return error.MissingPaneSession;
         const focused = active_tab.active_pane == placement.id and self.overlay == .none and self.editing_tab == null;

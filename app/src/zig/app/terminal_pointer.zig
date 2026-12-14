@@ -147,6 +147,29 @@ fn handleScroll(self: *Application, delta: i32, x: f32, y: f32, modifiers: u32) 
                 return;
             }
         }
+        if ((modifiers & 1) == 0 and try session.terminal.isAlternateScreen() and try session.terminal.alternateScroll()) {
+            session.smooth_scroll.clear();
+            if (session.state == .running) {
+                const units = @min(platform.wheelScrollLines() orelse 3, 10);
+                const ticks = session.wheel_scroll.take(delta, units);
+                if (ticks != 0) {
+                    const vk: u32 = if (ticks < 0) 0x26 else 0x28;
+                    var key_buf: [32]u8 = undefined;
+                    if (try session.terminal.encodeKey(vk, 0, &key_buf)) |encoded| {
+                        const steps = @min(@abs(ticks), 32);
+                        var batch: [256]u8 = undefined;
+                        const count = @min(steps, batch.len / @max(1, encoded.len));
+                        var used: usize = 0;
+                        for (0..count) |_| {
+                            @memcpy(batch[used..][0..encoded.len], encoded);
+                            used += encoded.len;
+                        }
+                        if (used > 0) try session.writeUserInput(batch[0..used]);
+                    }
+                }
+            }
+            return;
+        }
         try scrollSession(self, session, delta);
         return;
     };

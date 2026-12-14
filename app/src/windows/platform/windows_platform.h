@@ -212,7 +212,8 @@ void vex_draw_tab_overview(bool animating);
 void vex_draw_preview_close(VexPaneRect bounds, bool hovered);
 void vex_draw_tab_preview_card(VexPaneRect bounds, const uint8_t* title, size_t length, bool selected);
 void vex_draw_path_completion(VexPaneRect bounds, const uint8_t* directory, size_t directory_length, const uint8_t* query, size_t query_length, const VexPathCompletionItem* items, size_t item_count, uint32_t flags);
-int vex_draw_run(uint16_t column, uint16_t row, uint16_t cells, const uint8_t* utf8, size_t length, uint32_t foreground, uint32_t background, uint32_t flags);
+/* flags bits: 0=bold, 1=italic, 2..4=underline_style(0..5), 5=strikethrough, 6=invisible, 7=overline. */
+int vex_draw_run(uint16_t column, uint16_t row, uint16_t cells, const uint8_t* utf8, size_t length, uint32_t foreground, uint32_t background, uint32_t underline_color, uint32_t flags);
 void vex_draw_cursor(uint16_t column, uint16_t row, uint32_t style, uint32_t color);
 typedef struct {
     uint64_t generation;
